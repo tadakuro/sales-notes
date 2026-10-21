@@ -481,6 +481,20 @@ function updSub() {
   const q = Number($('fQty').value || 0), pr = Number($('fPrice').value || 0);
   $('fSub').textContent = money(q * pr);
 }
+function normItem(name) { return String(name ?? '').trim().toLowerCase(); }
+function findMergeTarget(date, noteId, item, price, payment) {
+  const key = normItem(item);
+  const candidates = loadEntries().filter(e =>
+    !e.deleted && e.date === date &&
+    normItem(e.item) === key &&
+    e.price === price && e.payment === payment &&
+    e.note_id && !isClosed(e.note_id)
+  );
+  if (!candidates.length) return null;
+  const sameNote = candidates.filter(e => e.note_id === noteId);
+  const pool = sameNote.length ? sameNote : candidates;
+  return pool.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))[0];
+}
 function saveManual() {
   const item = $('fItem').value.trim();
   const qty = Math.floor(Number($('fQty').value || 0));
@@ -490,16 +504,26 @@ function saveManual() {
   if (!isFinite(price) || price < 0) { toast('Harga wajib (0 boleh)', 'err'); $('fPrice').focus(); return; }
   const note = writableNote(viewDate, viewShift);
   const now = nowIso();
-  const sub = Math.round(qty * price * 100) / 100;
-  const id = uid();
   const all = loadEntries();
-  all.push({ id, note_id: note.id, date: viewDate, item, qty, price, subtotal: sub, payment: payMethod, note: '', created_at: now, updated_at: now, deleted: 0 });
-  saveEntries(all);
-  markDirty(id);
+  const target = findMergeTarget(viewDate, note.id, item, price, payMethod);
+  if (target) {
+    const i = all.findIndex(e => e.id === target.id);
+    const newQty = all[i].qty + qty;
+    all[i] = { ...all[i], qty: newQty, subtotal: Math.round(newQty * all[i].price * 100) / 100, updated_at: now };
+    saveEntries(all);
+    markDirty(target.id);
+    toast(item + ' digabung → qty ' + newQty + ' ✓', 'ok', 1500);
+  } else {
+    const sub = Math.round(qty * price * 100) / 100;
+    const id = uid();
+    all.push({ id, note_id: note.id, date: viewDate, item, qty, price, subtotal: sub, payment: payMethod, note: '', created_at: now, updated_at: now, deleted: 0 });
+    saveEntries(all);
+    markDirty(id);
+    toast(item + ' tersimpan ✓ ' + shiftLabel(viewShift) + ' (' + payMethod.toUpperCase() + ')', 'ok', 1500);
+  }
   $('fItem').value = ''; $('fQty').value = 1; $('fPrice').value = '';
   updSub();
   renderSell(); renderStats();
-  toast(item + ' tersimpan ✓ ' + shiftLabel(viewShift) + ' (' + payMethod.toUpperCase() + ')', 'ok', 1500);
   syncSoon();
   setTimeout(() => $('fItem').focus(), 50);
 }
