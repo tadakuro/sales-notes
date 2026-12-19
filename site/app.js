@@ -317,8 +317,12 @@ async function changeKey() {
 function summarize(list) {
   const s = { total: 0, count: list.length, cash_total: 0, cash_count: 0, qris_total: 0, qris_count: 0 };
   list.forEach(e => {
-    s.total += e.subtotal;
-    if (e.payment === 'qris') { s.qris_total += e.subtotal; s.qris_count++; } else { s.cash_total += e.subtotal; s.cash_count++; }
+    s.total += Number(e.subtotal) || 0;
+    // Normalise payment so "QRIS"/"QRIS " count as QRIS, not cash. Otherwise
+    // cash + qris can lose or double-count money.
+    const pay = String(e.payment == null ? 'cash' : e.payment).trim().toLowerCase();
+    if (pay === 'qris') { s.qris_total += Number(e.subtotal) || 0; s.qris_count++; }
+    else { s.cash_total += Number(e.subtotal) || 0; s.cash_count++; }
   });
   s.total = Math.round(s.total * 100) / 100;
   s.cash_total = Math.round(s.cash_total * 100) / 100;
@@ -790,63 +794,89 @@ function renderStats() {
   const mo = all.filter(e => e.date.slice(0, 7) === m);
   const ms = summarize(mo);
   const days = new Set(mo.map(e => e.date)).size;
+  // Average per day. Default = days with sales. Set statAvgMode.checked (or
+  // window.__STAT_AVG_CALENDAR__) to divide by every calendar day in the month.
+  const divisor = ($('statAvgMode') && $('statAvgMode').checked) || window.__STAT_AVG_CALENDAR__
+    ? new Date(Number(m.slice(0, 4)), Number(m.slice(5, 7)), 0).getDate()
+    : days;
   $('statToday').textContent = money(t.total);
   $('statMonthTotal').textContent = money(ms.total);
-  $('statAvg').textContent = money(days ? ms.total / days : 0);
+  $('statAvg').textContent = money(divisor ? ms.total / divisor : 0);
   $('statCash').textContent = money(ms.cash_total);
   $('statQris').textContent = money(ms.qris_total);
   $('statCount').textContent = ms.count + ' trx';
   const tot = ms.cash_total + ms.qris_total;
-  const cp = tot ? Math.round(ms.cash_total / tot * 100) : 50;
+  const cp = tot ? Math.round(ms.cash_total / tot * 100) : 0;
   $('splitCashBar').style.width = cp + '%'; $('splitQrisBar').style.width = (100 - cp) + '%';
-  $('splitLabel').textContent = `Cash ${cp}% · QRIS ${100 - cp}%`;
+  $('splitLabel').textContent = tot
+    ? `Cash ${cp}% · QRIS ${100 - cp}%`
+    : 'Belum ada penjualan di periode ini';
   // last 7 days: bars = earnings (Rp), line = sales count (trx)
   const labels = [], vals = [], counts = [];
   for (let i = 6; i >= 0; i--) {
     const d = new Date(); d.setDate(d.getDate() - i);
     const ds = localDay(d);
     const dayList = all.filter(e => e.date === ds);
-    labels.push(ds.slice(8));
-    vals.push(dayList.reduce((a, e) => a + e.subtotal, 0));
+    labels.push(`${ds.slice(5)}`); // MM-DD so month rollover is unambiguous
+    vals.push(dayList.reduce((a, e) => a + (Number(e.subtotal) || 0), 0));
     counts.push(dayList.length);
   }
-  drawBars($('chartWeek'), vals, labels, counts);
+  drawBars($('chartWeek'), vals, labels, counts, () => msTotal());
   // best sellers
   const byItem = {};
-  mo.forEach(e => { byItem[e.item] = byItem[e.item] || { qty: 0, total: 0 }; byItem[e.item].qty += e.qty; byItem[e.item].total += e.subtotal; });
+  mo.forEach(e => {
+    const key = String(e.item == null ? '' : e.item).trim().toLowerCase();
+    if (!key) return;
+    if (!byItem[key]) byItem[key] = { qty: 0, total: 0, label: String(e.item) };
+    byItem[key].qty += Number(e.qty) || 0;
+    byItem[key].total += Number(e.subtotal) || 0;
+  });
   const top = Object.entries(byItem).sort((a, b) => b[1].total - a[1].total).slice(0, 5);
   const bl = $('bestList'); bl.innerHTML = top.length ? '' : '<p class="muted small">Belum ada data bulan ini.</p>';
-  top.forEach(([name, v]) => {
+  top.forEach(([k, v]) => {
     const r = document.createElement('div');
     r.className = 'best-row';
-    r.innerHTML = `<span>${esc(name)} <small class="muted">×${v.qty}</small></span><b>${esc(money(v.total))}</b>`;
+    r.innerHTML = `<span>${esc(v.label)} <small class="muted">×${v.qty}</small></span><b>${esc(money(Math.round(v.total * 100) / 100))}</b>`;
     bl.appendChild(r);
   });
 }
-function drawBars(cv, vals, labels, counts) {
+function msTotal() {
+  const m = ($('statMonth') && $('statMonth').value) || todayStr().slice(0, 7);
+  return summarize(loadEntries().filter(e => !e.deleted && e.date.slice(0, 7) === m)).total;
+}
+
+function drawBars(cv, vals, labels, counts, monthTotal) {
   if (!cv) return;
   const dpr = window.devicePixelRatio || 1;
   const W = cv.clientWidth || 320, H = 150;
   cv.width = W * dpr; cv.height = H * dpr;
   const ctx = cv.getContext('2d'); ctx.scale(dpr, dpr);
   ctx.clearRect(0, 0, W, H);
-  const max = Math.max(...vals, 1);
-  const maxC = Math.max(...(counts || []), 1);
-  const n = vals.length, bw = (W - 16) / n;
+  const nums = vals.map(v => Number(v) || 0);
+  const max = Math.max(...nums, 0);
+  const maxC = Math.max(...(counts || []), 0);
+  const n = nums.length, bw = (W - 16) / n;
+  const plotH = H - 46;
   const pts = [];
-  vals.forEach((v, i) => {
-    const h = Math.max(4, (v / max) * (H - 46));
+  nums.forEach((v, i) => {
+    // Zero sales draws no bar (just a baseline tick) instead of a 4px fake bar.
+    const h = v > 0 ? Math.max(4, (v / max) * plotH) : 0;
     const x = 8 + i * bw + bw * 0.2, w = bw * 0.6, y = H - 22 - h;
     const g = ctx.createLinearGradient(0, y, 0, y + h);
     g.addColorStop(0, '#34d399'); g.addColorStop(1, '#0ea5e9');
     ctx.fillStyle = i === n - 1 ? g : '#24314f';
-    if (ctx.roundRect) { ctx.beginPath(); ctx.roundRect(x, y, w, h, 5); ctx.fill(); }
-    else ctx.fillRect(x, y, w, h);
+    if (h > 0) {
+      if (ctx.roundRect) { ctx.beginPath(); ctx.roundRect(x, y, w, h, 5); ctx.fill(); }
+      else ctx.fillRect(x, y, w, h);
+    } else {
+      ctx.strokeStyle = '#3b4460'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(x, H - 22); ctx.lineTo(x + w, H - 22); ctx.stroke();
+    }
     ctx.fillStyle = '#8b96b3'; ctx.font = '10px Inter,system-ui'; ctx.textAlign = 'center';
     ctx.fillText(labels[i], x + w / 2, H - 8);
     // sales count dot position (scaled to same plot height)
     const c = (counts && counts[i]) || 0;
-    const cy = H - 22 - Math.max(0, (c / maxC) * (H - 46));
+    const cy = H - 22 - (c > 0 && maxC > 0 ? (c / maxC) * plotH : 0);
     pts.push([x + w / 2, cy, c, v]);
   });
   if (counts) {
@@ -858,8 +888,12 @@ function drawBars(cv, vals, labels, counts) {
       ctx.fillStyle = '#fbbf24';
       ctx.beginPath(); ctx.arc(x, y, 3.5, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = '#fde68a'; ctx.font = 'bold 9px Inter,system-ui'; ctx.textAlign = 'center';
-      ctx.fillText(c + 'x', x, y - 7);
+      ctx.fillText(String(c), x, y - 7);
     });
+  }
+  if (typeof monthTotal === 'function') {
+    ctx.fillStyle = '#64708c'; ctx.font = '10px Inter,system-ui'; ctx.textAlign = 'right';
+    ctx.fillText('bulan: ' + money(monthTotal()), W - 6, 12);
   }
 }
 
