@@ -259,6 +259,7 @@ document.querySelectorAll('.bottomnav .tab[data-tab]').forEach(b => b.addEventLi
   b.classList.add('active');
   document.querySelectorAll('.tabpage').forEach(s => s.classList.add('hidden'));
   $('tab-' + b.dataset.tab).classList.remove('hidden');
+  if (b.dataset.tab === 'sell') renderSell();
   if (b.dataset.tab === 'stats') renderStats();
   if (b.dataset.tab === 'history') loadHistory();
   if (b.dataset.tab === 'products') renderProducts();
