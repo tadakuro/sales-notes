@@ -4,6 +4,8 @@
 CREATE TABLE IF NOT EXISTS entries (
     id TEXT PRIMARY KEY,
     note_id TEXT NOT NULL DEFAULT '',
+    -- every line of one clerk purchase shares this id; '' = legacy single line
+    purchase_id TEXT NOT NULL DEFAULT '',
     date TEXT NOT NULL,
     item TEXT NOT NULL,
     qty REAL NOT NULL DEFAULT 1,
@@ -11,12 +13,16 @@ CREATE TABLE IF NOT EXISTS entries (
     subtotal REAL NOT NULL DEFAULT 0,
     payment TEXT NOT NULL DEFAULT 'cash',
     note TEXT DEFAULT '',
+    -- cash tendered / change for the whole purchase (copied on each line)
+    pay REAL NOT NULL DEFAULT 0,
+    change REAL NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL,
     deleted INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_entries_updated ON entries(updated_at);
 CREATE INDEX IF NOT EXISTS idx_entries_date ON entries(date);
 CREATE INDEX IF NOT EXISTS idx_entries_note ON entries(note_id);
+CREATE INDEX IF NOT EXISTS idx_entries_purchase ON entries(purchase_id);
 
 -- Notes: many per date. Synced like entries.
 -- shift: pagi / siang / lembur — one open note per date+shift.

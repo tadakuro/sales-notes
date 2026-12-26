@@ -76,25 +76,59 @@
     </div>
 
     <div class="card">
+      <div class="row-between">
+        <h2>🧺 Keranjang pembelian</h2>
+        <span class="muted small" id="cartShiftLabel">☀️ Pagi</span>
+      </div>
+      <div id="cartList"></div>
+      <div id="cartEmpty" class="muted small">Keranjang kosong — ketuk produk cepat atau tambah barang manual.</div>
+
+      <div class="trow grand"><span>Total</span><b id="cartSub">Rp 0</b></div>
+      <div class="trow"><span>Jumlah item</span><b id="cartCount">0</b></div>
+
+      <label class="lbl">Pembayaran *</label>
+      <div class="pay-seg">
+        <button id="payCash" class="active-cash">💵 Cash</button>
+        <button id="payQris">📱 QRIS</button>
+      </div>
+
+      <div id="cashRow">
+        <label class="lbl">Uang diterima<input id="fPay" type="number" min="0" step="any" placeholder="0" inputmode="decimal"></label>
+        <div class="row2">
+          <button id="btnPayExact" class="btn small ghost">Uang pas</button>
+          <button id="btnPayRound" class="btn small ghost">Bulatkan</button>
+        </div>
+        <div class="trow"><span>Kembalian</span><b id="cartChange">Rp 0</b></div>
+      </div>
+
+      <button id="btnCheckout" class="btn primary big" disabled>💰 Bayar &amp; simpan</button>
+      <button id="btnClearCart" class="btn ghost">Kosongkan keranjang</button>
+    </div>
+
+    <div class="card">
+      <div class="row-between">
+        <h2>🧾 Pembelian terbaru</h2>
+        <span class="muted small" id="purchasesLabel"></span>
+      </div>
+      <div id="purchaseList"></div>
+      <div id="purchasesEmpty" class="muted small hidden">Belum ada pembelian pada tanggal ini.</div>
+    </div>
+
+    <div class="card">
       <button id="btnToggleAdd" class="btn ghost" style="width:100%;text-align:left;font-size:15px;justify-content:space-between;display:flex;align-items:center">
-        <span>+ Tambah penjualan</span>
+        <span>+ Tambah barang manual</span>
         <span id="toggleAddIcon">▾</span>
       </button>
       <div id="addFormWrap" class="addform-wrap">
-        <p class="muted small">Isi lalu tekan Simpan — langsung masuk <b id="activeShiftLabel">☀️ Pagi</b></p>
+        <p class="muted small">Masuk ke keranjang · shift <b id="activeShiftLabel">☀️ Pagi</b></p>
         <p class="muted small">Untuk ganti shift, kunci aplikasi lalu masuk lagi.</p>
         <label class="lbl">Nama barang *<input id="fItem" placeholder="mis. Kopi susu" autocomplete="off"></label>
         <div class="form-2col">
           <label class="lbl">Qty *<input id="fQty" type="number" min="1" step="1" value="1" inputmode="numeric"></label>
           <label class="lbl">Harga *<input id="fPrice" type="number" min="0" step="any" placeholder="0" inputmode="decimal"></label>
         </div>
-        <label class="lbl">Pembayaran *</label>
-        <div class="pay-seg">
-          <button id="payCash" class="active-cash">💵 Cash</button>
-          <button id="payQris">📱 QRIS</button>
-        </div>
-        <div class="trow grand"><span>Subtotal</span><b id="fSub">Rp 0</b></div>
-        <button id="btnSave" class="btn primary big">💾 Simpan penjualan</button>
+        <div class="trow"><span>Subtotal baris</span><b id="fSub">Rp 0</b></div>
+        <button id="btnSave" class="btn primary big">＋ Tambah ke keranjang</button>
       </div>
     </div>
 
@@ -240,12 +274,15 @@
     <h2 id="authShopName">My Sales Notes</h2>
     <p class="muted" id="authHint">Enter your access key.</p>
     <div id="authSetupPane" class="stack hidden">
-      <label class="lbl">Buat kunci (min 4)<input id="setupKey" type="password"></label>
-      <label class="lbl">Ulangi<input id="setupKey2" type="password"></label>
-      <button id="btnSetup" class="btn primary big">Buat + buka</button>
+      <label class="lbl">Buat kunci (min 4 karakter)<input id="setupKey" type="password" autocomplete="new-password" placeholder="••••••"></label>
+      <label class="lbl">Ulangi kunci<input id="setupKey2" type="password" autocomplete="new-password" placeholder="••••••"></label>
+      <p class="muted small" id="setupHint">Kunci ini mengunci catatan di perangkat ini.</p>
+      <button type="button" id="btnShowSetup" class="btn small ghost">👁 Tampilkan kunci</button>
+      <button id="btnSetup" class="btn primary big" disabled>Buat + buka</button>
     </div>
     <div id="authLoginPane" class="stack">
       <label class="lbl">Kunci akses<input id="loginKey" type="password" placeholder="••••••" autocomplete="current-password"></label>
+      <button type="button" id="btnShowLogin" class="btn small ghost">👁 Tampilkan kunci</button>
       <button id="btnLogin" class="btn primary big">Buka</button>
     </div>
     <div class="stack" id="authShiftWrap">

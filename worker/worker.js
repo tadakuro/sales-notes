@@ -98,6 +98,7 @@ export default {
       // Push local changes. Newest updated_at wins per id, on both sides.
       if (req.method === 'POST' && url.pathname === '/api/push') {
         const body = await req.json().catch(() => ({}));
+        const deleteProducts = Array.isArray(body.delete_products) ? body.delete_products : [];
         const changes = Array.isArray(body.changes) ? body.changes.slice(0, 500) : [];
         const stmts = [];
         for (const e of changes) {
@@ -222,6 +223,12 @@ export default {
           if (pstmts.length) await env.DB.batch(pstmts);
           productsApplied = pstmts.length;
         } catch (e) { /* table missing on old DBs — entries already saved */ }
+        // Product rows selected for permanent deletion (up to 200 per sync).
+        const deleteIds = [...new Set(deleteProducts.filter(id => typeof id === 'string' && id.length <= 100))].slice(0, 200);
+        const productsDeleted = deleteIds.length;
+        if (deleteIds.length) {
+          await env.DB.batch(deleteIds.map(id => env.DB.prepare('DELETE FROM products WHERE id = ?').bind(id)));
+        }
         // Shop settings (single global row key='shop'). Newest updated_at wins.
         let settingsApplied = 0;
         try {
@@ -236,7 +243,7 @@ export default {
             settingsApplied = 1;
           }
         } catch (e) { /* table missing on old DBs — entries already saved */ }
-        return json({ ok: true, applied: stmts.length, notesApplied, statesApplied, productsApplied, settingsApplied });
+        return json({ ok: true, applied: stmts.length, notesApplied, statesApplied, productsApplied, productsDeleted, settingsApplied });
       }
 
       // Forward a shift report to Telegram (bot token stays server-side).

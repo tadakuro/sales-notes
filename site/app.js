@@ -31,7 +31,9 @@ const LS_E = 'sn_entries', LS_N = 'sn_notes', LS_S = 'sn_settings', LS_P = 'sn_p
 const LS_D = 'sn_dirty', LS_DN = 'sn_dirty_notes', LS_DS = 'sn_dirty_states';
 const LS_ST = 'sn_states', LS_LP = 'sn_last_pull', LS_MG = 'sn_migrated';
 const LS_PD = 'sn_products', LS_DP = 'sn_dirty_products';
+const LS_DPX = 'sn_deleted_products';
 const LS_SU = 'sn_settings_updated', LS_DSET = 'sn_dirty_settings';
+const LS_CART = 'sn_cart';
 const LS_SH = 'sn_last_shift', SS_SH = 'sn_shift';
 const loadEntries = () => { try { return JSON.parse(localStorage.getItem(LS_E)) || []; } catch (e) { return []; } };
 const saveEntries = l => localStorage.setItem(LS_E, JSON.stringify(l));
@@ -41,10 +43,45 @@ const loadProducts = () => { try { return JSON.parse(localStorage.getItem(LS_PD)
 const saveProducts = l => localStorage.setItem(LS_PD, JSON.stringify(l));
 const loadStates = () => { try { return JSON.parse(localStorage.getItem(LS_ST)) || {}; } catch (e) { return {}; } };
 
+/* draft purchase (the clerk's cart), kept in localStorage so a reload
+ * or a phone call doesn't lose a half-rung sale */
+function loadCart() {
+  try {
+    const c = JSON.parse(localStorage.getItem(LS_CART));
+    if (!Array.isArray(c)) return [];
+    return c
+      .map(l => ({ item: String((l && l.item) || ''), price: Number(l && l.price) || 0, qty: Math.floor(Number(l && l.qty) || 0) }))
+      .filter(l => l.item && l.qty > 0 && l.price >= 0);
+  } catch (e) { return []; }
+}
+function saveCart() { try { localStorage.setItem(LS_CART, JSON.stringify(cart)); } catch (e) {} }
+let cart = loadCart();
+
 function markDirty(id) { try { const d = JSON.parse(localStorage.getItem(LS_D) || '[]'); if (!d.includes(id)) { d.push(id); localStorage.setItem(LS_D, JSON.stringify(d)); } } catch (e) {} }
 function markDirtyNote(id) { try { const d = JSON.parse(localStorage.getItem(LS_DN) || '[]'); if (!d.includes(id)) { d.push(id); localStorage.setItem(LS_DN, JSON.stringify(d)); } } catch (e) {} }
 function markDirtyState(id) { try { const d = JSON.parse(localStorage.getItem(LS_DS) || '[]'); if (!d.includes(id)) { d.push(id); localStorage.setItem(LS_DS, JSON.stringify(d)); } } catch (e) {} }
 function markDirtyProduct(id) { try { const d = JSON.parse(localStorage.getItem(LS_DP) || '[]'); if (!d.includes(id)) { d.push(id); localStorage.setItem(LS_DP, JSON.stringify(d)); } } catch (e) {} }
+function queuePermanentProductDeletes(ids, products = loadProducts()) {
+  const deleted = new Set(JSON.parse(localStorage.getItem(LS_DPX) || '[]'));
+  const productById = new Map(products.map(p => [p.id, p]));
+  const blockedNames = new Set(JSON.parse(localStorage.getItem('sn_deleted_product_names') || '[]'));
+  ids.forEach(id => {
+    const product = productById.get(id);
+    const name = String(product && product.name || '').trim().toLowerCase();
+    if (name) blockedNames.add(name);
+    deleted.add(id);
+  });
+  localStorage.setItem(LS_DPX, JSON.stringify([...deleted]));
+  localStorage.setItem('sn_deleted_product_names', JSON.stringify([...blockedNames]));
+}
+function removeProductsLocally(ids) {
+  const removed = new Set(ids);
+  saveProducts(loadProducts().filter(p => !removed.has(p.id)));
+  const dirty = new Set(JSON.parse(localStorage.getItem(LS_DP) || '[]'));
+  removed.forEach(id => dirty.delete(id));
+  localStorage.setItem(LS_DP, JSON.stringify([...dirty]));
+}
+
 
 function migrate() {
   const entries = loadEntries();
@@ -53,6 +90,9 @@ function migrate() {
   entries.forEach(e => {
     if (!e.updated_at) { e.updated_at = e.created_at || nowIso(); touchedE = true; }
     if (e.deleted === undefined) { e.deleted = 0; touchedE = true; }
+    if (e.purchase_id === undefined) { e.purchase_id = ''; touchedE = true; }
+    if (e.pay === undefined) { e.pay = 0; touchedE = true; }
+    if (e.change === undefined) { e.change = 0; touchedE = true; }
     if (!e.note_id) touchedE = true;
   });
   let touchedN = false;
@@ -90,6 +130,7 @@ function migrate() {
   if (touchedN) saveNotes(notes);
   if (!localStorage.getItem(LS_PD)) saveProducts([]);
   if (!localStorage.getItem(LS_DP)) localStorage.setItem(LS_DP, '[]');
+  if (!localStorage.getItem(LS_DPX)) localStorage.setItem(LS_DPX, '[]');
   if (!localStorage.getItem(LS_ST)) localStorage.setItem(LS_ST, '{}');
   // One-time: push existing local shop settings so other devices adopt them.
   if (localStorage.getItem(LS_S) && !localStorage.getItem(LS_SU)) {
@@ -113,7 +154,12 @@ function seedProductsFromEntries() {
     const entries = loadEntries().filter(e => !e.deleted && e.item && String(e.item).trim());
     if (!entries.length) return;
     const prods = loadProducts();
-    const known = new Set(prods.filter(p => !p.deleted).map(p => String(p.name).toLowerCase()));
+    const permanentNames = new Set(JSON.parse(localStorage.getItem('sn_deleted_product_names') || '[]'));
+    // Keep soft-delete tombstones and permanent deletes from reappearing from sales history.
+    const known = new Set([
+      ...prods.map(p => String(p.name).toLowerCase()),
+      ...permanentNames,
+    ]);
     const lastPrice = {};
     entries.forEach(e => { lastPrice[String(e.item).trim()] = Number(e.price) || 0; });
     let added = 0;
@@ -263,7 +309,7 @@ async function doSetup() {
   hideAuth(); afterLogin(); toast('Kunci dibuat ✓', 'ok');
 }
 async function doLogin() {
-  const k = $('loginKey').value;
+  const k = $('loginKey').value.trim();
   if (!k) { authErr('Isi kunci.'); return; }
   const want = SITE_ENFORCED ? SITE_KEY_HASH : localStorage.getItem(LS_P);
   if ((await hashPin(k)) !== want) { authErr('Kunci salah.'); return; }
@@ -276,6 +322,31 @@ function doLogout() {
   sessionStorage.removeItem('sn_unlocked'); sessionStorage.removeItem('sn_key');
   sessionKey = null;
   showAuth(); checkGate();
+}
+/* show/hide the key while typing (phones mistype long keys) */
+function bindShowPassword(btnId, inputIds) {
+  const btn = $(btnId);
+  if (!btn) return;
+  btn.addEventListener('click', () => {
+    const show = btn.dataset.on !== '1';
+    btn.dataset.on = show ? '1' : '0';
+    btn.textContent = show ? '🙈 Sembunyikan kunci' : '👁 Tampilkan kunci';
+    inputIds.forEach(id => { const el = $(id); if (el) el.type = show ? 'text' : 'password'; });
+  });
+}
+/* live validation for "Buat kunci": min 4, both fields equal */
+function refreshSetupState() {
+  const a = $('setupKey'), b = $('setupKey2'), btn = $('btnSetup'), hint = $('setupHint');
+  if (!a || !b || !btn) return;
+  const v = a.value.trim(), v2 = b.value.trim();
+  btn.disabled = !(v.length >= 4 && v === v2);
+  if (hint) {
+    hint.textContent = !v ? 'Kunci ini mengunci catatan di perangkat ini.'
+      : v.length < 4 ? 'Minimal 4 karakter (' + v.length + '/4).'
+      : !v2 ? 'Ulangi kunci yang sama di bawah.'
+      : v !== v2 ? 'Ulangan kunci belum sama.'
+      : 'Siap dibuat ✓';
+  }
 }
 function afterLogin() {
   loadSettings(); refreshTitles(); migrate();
@@ -331,9 +402,10 @@ function summarize(list) {
 }
 const dayEntries = date => loadEntries().filter(e => !e.deleted && e.date === date);
 function setPay(p) {
-  payMethod = p;
+  payMethod = p === 'qris' ? 'qris' : 'cash';
   $('payCash').className = p === 'cash' ? 'active-cash' : '';
   $('payQris').className = p === 'qris' ? 'active-qris' : '';
+  updateChange();
 }
 function setAuthShift(s) {
   authShift = normShift(s);
@@ -419,10 +491,7 @@ function renderQuickSell() {
     b.className = 'qchip';
     b.textContent = p.name;
     b.title = money(p.price);
-    b.addEventListener('click', () => {
-      fillForm(p.name, p.price);
-      try { if ($('fItem')) $('fItem').scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {}
-    });
+    b.addEventListener('click', () => addProductToCart(p.name, p.price));
     listEl.appendChild(b);
   });
   if (!q && all.length > prods.length) {
@@ -470,66 +539,214 @@ function renderSell() {
     const al = $('activeShiftLabel');
     if (al) al.textContent = shiftBadge(viewShift);
   } catch (e) {}
-  renderDayList(list); loadHeader();
+  renderDayList(list); renderCart(); renderPurchases(); loadHeader();
 }
-/* single direct-save form (merged cart + manual input) */
-function fillForm(name, price) {
-  $('fItem').value = name;
-  $('fPrice').value = price;
-  if (!Number($('fQty').value)) $('fQty').value = 1;
-  updSub();
-  $('fQty').focus();
-  toast(name + ' → form', 'ok', 1200);
+/* tapping a product drops it straight into the cart (qty 1, merges repeats) */
+function addProductToCart(name, price, qty = 1) {
+  const item = String(name || '').trim();
+  const p = Math.round((Number(price) || 0) * 100) / 100;
+  if (!item || !isFinite(p) || p < 0) { toast('Produk tidak valid', 'err'); return; }
+  const n = Math.max(1, Math.floor(Number(qty) || 1));
+  const existing = cart.find(l => normItem(l.item) === normItem(item) && l.price === p);
+  if (existing) existing.qty += n; else cart.push({ item, price: p, qty: n });
+  saveCart(); renderCart();
+  toast(item + ' → keranjang', 'ok', 1200);
 }
 function updSub() {
   const q = Number($('fQty').value || 0), pr = Number($('fPrice').value || 0);
   $('fSub').textContent = money(q * pr);
 }
 function normItem(name) { return String(name ?? '').trim().toLowerCase(); }
-function findMergeTarget(date, noteId, item, price, payment) {
-  const key = normItem(item);
-  const candidates = loadEntries().filter(e =>
-    !e.deleted && e.date === date &&
-    normItem(e.item) === key &&
-    e.price === price && e.payment === payment &&
-    e.note_id && !isClosed(e.note_id)
-  );
-  if (!candidates.length) return null;
-  const sameNote = candidates.filter(e => e.note_id === noteId);
-  const pool = sameNote.length ? sameNote : candidates;
-  return pool.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))[0];
+/* ---------- one purchase = one cart = one receipt ---------- */
+const lineSub = l => Math.round(Number(l.qty) * Number(l.price) * 100) / 100;
+const cartTotal = () => Math.round(cart.reduce((s, l) => s + lineSub(l), 0) * 100) / 100;
+const cartQty = () => cart.reduce((n, l) => n + Number(l.qty), 0);
+
+function renderCart() {
+  const listEl = $('cartList');
+  if (!listEl) return;
+  listEl.innerHTML = '';
+  const empty = $('cartEmpty');
+  if (empty) empty.classList.toggle('hidden', cart.length > 0);
+  const shiftEl = $('cartShiftLabel');
+  if (shiftEl) shiftEl.textContent = shiftBadge(viewShift);
+  cart.forEach((l, i) => {
+    const row = document.createElement('div');
+    row.className = 'cart-row';
+    row.innerHTML = `<div class="cart-info"><b>${esc(l.item)}</b><small>${esc(money(l.price))}</small></div>
+      <div class="cart-qty"><button type="button" class="btn small ghost" data-act="dec" aria-label="kurangi">−</button><span>${esc(l.qty)}</span><button type="button" class="btn small ghost" data-act="inc" aria-label="tambah">＋</button></div>
+      <div class="cart-sub">${esc(money(lineSub(l)))}</div>
+      <button type="button" class="btn small ghost cart-del" data-act="del" aria-label="hapus">✕</button>`;
+    row.querySelector('[data-act="dec"]').addEventListener('click', () => changeQty(i, -1));
+    row.querySelector('[data-act="inc"]').addEventListener('click', () => changeQty(i, 1));
+    row.querySelector('[data-act="del"]').addEventListener('click', () => removeLine(i));
+    listEl.appendChild(row);
+  });
+  const sub = $('cartSub'); if (sub) sub.textContent = money(cartTotal());
+  const cnt = $('cartCount'); if (cnt) cnt.textContent = String(cartQty());
+  updateChange();
 }
-function saveManual() {
+function changeQty(i, delta) {
+  const l = cart[i];
+  if (!l) return;
+  l.qty = Math.max(1, Number(l.qty) + delta);
+  saveCart(); renderCart();
+}
+function removeLine(i) { cart.splice(i, 1); saveCart(); renderCart(); }
+function clearCart(ask = true) {
+  if (!cart.length) return;
+  if (ask && !confirm('Kosongkan keranjang?')) return;
+  cart = []; saveCart();
+  const fp = $('fPay'); if (fp) fp.value = '';
+  renderCart();
+}
+/* cash tendered + change for the whole purchase */
+function updateChange() {
+  const total = cartTotal();
+  const cash = payMethod === 'cash';
+  const row = $('cashRow');
+  if (row) row.classList.toggle('hidden', !cash);
+  const field = $('fPay');
+  const received = cash ? (Number(field && field.value) || 0) : total;
+  const change = Math.round((received - total) * 100) / 100;
+  const el = $('cartChange');
+  if (el) {
+    el.textContent = money(cash ? change : 0);
+    el.style.color = cash && change < 0 ? '#f87171' : '';
+  }
+  const btn = $('btnCheckout');
+  if (btn) btn.disabled = !cart.length || (cash && received < total);
+}
+function addFromForm() {
   const item = $('fItem').value.trim();
   const qty = Math.floor(Number($('fQty').value || 0));
-  const price = Number($('fPrice').value);
+  const raw = String($('fPrice').value).trim();
+  const price = Number(raw);
   if (!item) { toast('Nama barang wajib', 'err'); $('fItem').focus(); return; }
   if (!(qty > 0)) { toast('Qty harus > 0', 'err'); $('fQty').focus(); return; }
-  if (!isFinite(price) || price < 0) { toast('Harga wajib (0 boleh)', 'err'); $('fPrice').focus(); return; }
-  const note = writableNote(viewDate, viewShift);
-  const now = nowIso();
-  const all = loadEntries();
-  const target = findMergeTarget(viewDate, note.id, item, price, payMethod);
-  if (target) {
-    const i = all.findIndex(e => e.id === target.id);
-    const newQty = all[i].qty + qty;
-    all[i] = { ...all[i], qty: newQty, subtotal: Math.round(newQty * all[i].price * 100) / 100, updated_at: now };
-    saveEntries(all);
-    markDirty(target.id);
-    toast(item + ' digabung → qty ' + newQty + ' ✓', 'ok', 1500);
-  } else {
-    const sub = Math.round(qty * price * 100) / 100;
-    const id = uid();
-    all.push({ id, note_id: note.id, date: viewDate, item, qty, price, subtotal: sub, payment: payMethod, note: '', created_at: now, updated_at: now, deleted: 0 });
-    saveEntries(all);
-    markDirty(id);
-    toast(item + ' tersimpan ✓ ' + shiftLabel(viewShift) + ' (' + payMethod.toUpperCase() + ')', 'ok', 1500);
-  }
+  if (raw === '' || !isFinite(price) || price < 0) { toast('Harga wajib (0 boleh)', 'err'); $('fPrice').focus(); return; }
+  addProductToCart(item, price, qty);
   $('fItem').value = ''; $('fQty').value = 1; $('fPrice').value = '';
   updSub();
-  renderSell(); renderStats();
-  syncSoon();
   setTimeout(() => $('fItem').focus(), 50);
+}
+function checkout() {
+  if (!cart.length) { toast('Keranjang kosong', 'err'); return; }
+  if (!viewDate) viewDate = todayStr();
+  const total = cartTotal();
+  const cash = payMethod === 'cash';
+  const received = cash ? Math.round((Number($('fPay').value) || 0) * 100) / 100 : total;
+  if (cash && received < total) { toast('Uang diterima kurang', 'err'); $('fPay').focus(); return; }
+  const changeAmt = cash ? Math.round((received - total) * 100) / 100 : 0;
+  const note = writableNote(viewDate, viewShift);
+  const now = nowIso();
+  const pid = 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const all = loadEntries();
+  cart.forEach(l => {
+    const id = uid();
+    all.push({
+      id, note_id: note.id, purchase_id: pid, date: viewDate,
+      item: l.item, qty: l.qty, price: l.price, subtotal: lineSub(l),
+      payment: payMethod, note: '', pay: received, change: changeAmt,
+      created_at: now, updated_at: now, deleted: 0,
+    });
+    markDirty(id);
+  });
+  saveEntries(all);
+  const count = cart.length;
+  cart = []; saveCart();
+  const fp = $('fPay'); if (fp) fp.value = '';
+  renderSell(); renderStats(); syncSoon();
+  openReceipt(pid);
+  toast(count + ' item dibayar ✓ ' + money(total), 'ok', 2600);
+}
+function findPurchase(pid) {
+  const lines = loadEntries()
+    .filter(e => e.purchase_id === pid && !e.deleted)
+    .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+  if (!lines.length) return null;
+  const first = lines[0];
+  const s = summarize(lines);
+  const note = loadNotes().find(n => n.id === first.note_id);
+  return {
+    id: pid, lines, date: first.date, at: first.created_at,
+    shift: normShift(note ? note.shift : 'pagi'),
+    payment: first.payment === 'qris' ? 'qris' : 'cash',
+    pay: Number(first.pay) || 0, change: Number(first.change) || 0,
+    total: s.total, count: lines.length,
+  };
+}
+function purchasesForDay(date) {
+  const ids = new Set();
+  loadEntries().forEach(e => { if (!e.deleted && e.date === date && e.purchase_id) ids.add(e.purchase_id); });
+  return [...ids].map(findPurchase).filter(Boolean)
+    .sort((a, b) => String(b.at).localeCompare(String(a.at)));
+}
+function receiptNo(pid) { return String(pid).replace(/^p/, '').slice(-6).toUpperCase(); }
+function timeOf(iso) {
+  try { return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }
+  catch (e) { return ''; }
+}
+function renderPurchases() {
+  const box = $('purchaseList');
+  if (!box) return;
+  const rows = purchasesForDay(viewDate || todayStr());
+  box.innerHTML = '';
+  const empty = $('purchasesEmpty');
+  if (empty) empty.classList.toggle('hidden', rows.length > 0);
+  const lab = $('purchasesLabel');
+  if (lab) lab.textContent = rows.length ? rows.length + ' pembelian' : '';
+  rows.forEach(p => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'purchase-row';
+    b.innerHTML = `<span class="p-no">#${esc(receiptNo(p.id))}</span>
+      <span class="p-meta">${esc(timeOf(p.at))} · ${esc(shiftLabel(p.shift))} · ${p.count} item · <span class="paybadge ${p.payment}">${p.payment === 'qris' ? 'QRIS' : 'Cash'}</span></span>
+      <b>${esc(money(p.total))}</b>`;
+    b.addEventListener('click', () => openReceipt(p.id));
+    box.appendChild(b);
+  });
+}
+function openReceipt(pid) {
+  const p = findPurchase(pid);
+  if (!p) { toast('Pembelian tidak ditemukan', 'err'); return; }
+  openModal('🧾 Struk #' + receiptNo(p.id));
+  const shop = settings.shop_name || 'My Sales Notes';
+  const body = $('modalBody');
+  body.innerHTML = `<div class="receipt">
+      <div class="r-shop">${esc(shop)}</div>
+      <div class="r-sub">${esc(p.date)} · ${esc(timeOf(p.at))} · ${esc(shiftLabel(p.shift))}</div>
+      <table class="r-tbl"><thead><tr><th>Barang</th><th>Qty</th><th>Harga</th><th>Subtotal</th></tr></thead>
+        <tbody>${p.lines.map(l => `<tr><td>${esc(l.item)}</td><td>${esc(l.qty)}</td><td>${esc(money(l.price))}</td><td>${esc(money(l.subtotal))}</td></tr>`).join('')}</tbody></table>
+      <div class="trow grand"><span>Total</span><b>${esc(money(p.total))}</b></div>
+      <div class="trow"><span>${p.payment === 'qris' ? 'QRIS' : 'Tunai'}</span><b>${esc(money(p.payment === 'qris' ? p.total : p.pay))}</b></div>
+      ${p.payment === 'qris' ? '' : `<div class="trow"><span>Kembalian</span><b>${esc(money(p.change))}</b></div>`}
+      <div class="muted small">${p.count} item · tersimpan otomatis</div>
+    </div>`;
+  const foot = $('modalFoot');
+  foot.classList.remove('hidden');
+  foot.innerHTML = `<button id="btnCopyReceipt" class="btn primary">📋 Salin struk</button><button id="btnCloseReceipt" class="btn ghost">Tutup</button>`;
+  $('btnCopyReceipt').addEventListener('click', () => copyReceipt(p));
+  $('btnCloseReceipt').addEventListener('click', closeModal);
+}
+function receiptText(p) {
+  const shop = settings.shop_name || 'My Sales Notes';
+  const lines = [
+    '*' + shop.toUpperCase() + '*',
+    'Struk #' + receiptNo(p.id),
+    p.date + ' ' + timeOf(p.at) + ' · ' + shiftLabel(p.shift),
+    '---------------------------',
+  ];
+  p.lines.forEach(l => lines.push(l.item + ' — ' + l.qty + ' x ' + money(l.price) + ' = ' + money(l.subtotal)));
+  lines.push('---------------------------');
+  lines.push('Total     : ' + money(p.total));
+  lines.push((p.payment === 'qris' ? 'QRIS' : 'Tunai') + '     : ' + money(p.payment === 'qris' ? p.total : p.pay));
+  if (p.payment !== 'qris') lines.push('Kembalian : ' + money(p.change));
+  return lines.join('\n');
+}
+async function copyReceipt(p) {
+  try { await navigator.clipboard.writeText(receiptText(p)); toast('Struk disalin ✓', 'ok'); }
+  catch (e) { toast('Gagal menyalin', 'err'); }
 }
 function renderDayList(list) {
   const box = $('entries'); box.innerHTML = '';
@@ -618,7 +835,7 @@ function renderProducts() {
       act.innerHTML = `<button class="btn small">＋</button><button class="btn small ghost">✏️</button><button class="btn small ghost">🗑</button>`;
       const [bAdd, bEdit, bDel] = act.querySelectorAll('button');
       bAdd.addEventListener('click', () => {
-        fillForm(p.name, p.price);
+        addProductToCart(p.name, p.price);
         document.querySelector('.bottomnav .tab[data-tab=sell]').click();
       });
       bEdit.addEventListener('click', () => {
@@ -664,13 +881,14 @@ function bulkToggleAll(checked) {
 function bulkDelete() {
   if (!selectedPids.size) return;
   const n = selectedPids.size;
-  if (!confirm('Hapus ' + n + ' produk terpilih?')) return;
-  const list = loadProducts(), now = nowIso();
-  list.forEach(p => { if (selectedPids.has(p.id)) { p.deleted = 1; p.updated_at = now; markDirtyProduct(p.id); } });
-  saveProducts(list);
+  if (!confirm(`Permanently delete ${n} product(s) from the database? This cannot be undone.`)) return;
+  const ids = [...selectedPids];
+  const productsBeforeDelete = loadProducts();
+  queuePermanentProductDeletes(ids, productsBeforeDelete);
+  removeProductsLocally(ids);
   selectedPids.clear();
   renderProducts(); renderQuickSell(); syncSoon();
-  toast(n + ' produk dihapus', 'ok');
+  toast(n + ' product(s) deleted from this device; waiting for database sync.', 'ok');
 }
 
 /* ---------- duplicate-name cleanup ---------- */
@@ -739,14 +957,15 @@ function updateDupFoot() {
 function deleteDupSelected() {
   if (!dupSelected.size) return;
   const n = dupSelected.size;
-  if (!confirm('Hapus ' + n + ' produk terpilih?')) return;
-  const list = loadProducts(), now = nowIso();
-  list.forEach(p => { if (dupSelected.has(p.id)) { p.deleted = 1; p.updated_at = now; markDirtyProduct(p.id); } });
-  saveProducts(list);
+  if (!confirm(`Permanently delete ${n} product(s) from the database? This cannot be undone.`)) return;
+  const ids = [...dupSelected];
+  const productsBeforeDelete = loadProducts();
+  queuePermanentProductDeletes(ids, productsBeforeDelete);
+  removeProductsLocally(ids);
   dupSelected.clear();
   closeModal();
   renderProducts(); renderQuickSell(); syncSoon();
-  toast(n + ' produk dihapus', 'ok');
+  toast(n + ' product(s) deleted from this device; waiting for database sync.', 'ok');
 }
 function saveProduct() {
   const name = $('pName').value.trim().slice(0, 100);
@@ -774,14 +993,14 @@ function cancelProductForm() {
   $('btnCancelProduct').classList.add('hidden');
 }
 function delProduct(id) {
-  const p = loadProducts().find(x => x.id === id);
+  const p = loadProducts().find(x => x.id === id && !x.deleted);
   if (!p) return;
-  if (!confirm(`Hapus "${p.name}"?`)) return;
-  const list = loadProducts();
-  const i = list.findIndex(x => x.id === id);
-  list[i] = { ...list[i], deleted: 1, updated_at: nowIso() };
-  saveProducts(list); markDirtyProduct(id);
-  renderProducts(); syncSoon(); toast('Produk dihapus', 'ok');
+  if (!confirm(`Permanently delete "${p.name}" from the database? This cannot be undone.`)) return;
+  const productsBeforeDelete = loadProducts();
+  queuePermanentProductDeletes([id], productsBeforeDelete);
+  removeProductsLocally([id]);
+  renderProducts(); renderQuickSell(); syncSoon();
+  toast('Product deleted from this device; waiting for database sync.', 'ok');
 }
 
 /* ---------- STATS ---------- */
@@ -1107,7 +1326,14 @@ async function importDB() {
     const qty = Number(e.qty ?? 1), price = Number(e.price ?? 0);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !item || !(qty > 0) || !(price >= 0)) return;
     const payment = String(e.payment || 'cash').toLowerCase() === 'qris' ? 'qris' : 'cash';
-    list.push({ id: String(e.id || uid()), note_id: String(e.note_id || ''), date, item, qty, price, subtotal: Math.round(qty * price * 100) / 100, payment, note: '', created_at: e.created_at || stamp, updated_at: stamp, deleted: 0 });
+    list.push({
+      id: String(e.id || uid()), note_id: String(e.note_id || e.noteId || ''),
+      purchase_id: String(e.purchase_id || ''), date, item, qty, price,
+      subtotal: Math.round(qty * price * 100) / 100, payment, note: '',
+      pay: Number.isFinite(Number(e.pay)) ? Number(e.pay) : 0,
+      change: Number.isFinite(Number(e.change)) ? Number(e.change) : 0,
+      created_at: e.created_at || stamp, updated_at: stamp, deleted: 0,
+    });
   });
   saveEntries(list);
   if (j.settings && (j.settings.shop_name || j.settings.currency)) {
@@ -1137,6 +1363,7 @@ function pendingCount() {
       + (JSON.parse(localStorage.getItem(LS_DN) || '[]').length)
       + (JSON.parse(localStorage.getItem(LS_DS) || '[]').length)
       + (JSON.parse(localStorage.getItem(LS_DP) || '[]').length)
+      + (JSON.parse(localStorage.getItem(LS_DPX) || '[]').length)
       + (localStorage.getItem(LS_DSET) === '1' ? 1 : 0);
   } catch (e) { return 0; }
 }
@@ -1169,7 +1396,8 @@ async function syncNow() {
     const dirtyStates = JSON.parse(localStorage.getItem(LS_DS) || '[]');
     const dirtyProds = JSON.parse(localStorage.getItem(LS_DP) || '[]');
     const dirtySettings = localStorage.getItem(LS_DSET) === '1';
-    if (dirtyIds.length || dirtyNotes.length || dirtyStates.length || dirtyProds.length || dirtySettings) {
+    const pushedDeleteIds = JSON.parse(localStorage.getItem(LS_DPX) || '[]').slice(0, 200);
+    if (dirtyIds.length || dirtyNotes.length || dirtyStates.length || dirtyProds.length || dirtySettings || pushedDeleteIds.length) {
       const changes = loadEntries().filter(e => dirtyIds.includes(e.id)).slice(0, 500);
       const noteChanges = loadNotes().filter(x => dirtyNotes.includes(x.id)).slice(0, 200);
       const states = loadStates();
@@ -1181,17 +1409,24 @@ async function syncNow() {
       const r = await fetch(SYNC_URL + '/api/push', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + sessionKey },
-        body: JSON.stringify({ changes, notes: noteChanges, states: stateChanges, products: prodChanges, settings: settingsPayload }),
+        body: JSON.stringify({ changes, notes: noteChanges, states: stateChanges, products: prodChanges, delete_products: pushedDeleteIds, settings: settingsPayload }),
       });
       if (r.status === 401) { setSyncState('key'); syncing = false; return; }
       if (!r.ok) throw new Error('push ' + r.status);
+      const pushResult = await r.json();
       localStorage.setItem(LS_D, JSON.stringify(dirtyIds.filter(id => !changes.some(e => e.id === id))));
       localStorage.setItem(LS_DN, JSON.stringify(dirtyNotes.filter(id => !noteChanges.some(x => x.id === id))));
       localStorage.setItem(LS_DS, JSON.stringify(dirtyStates.filter(d => !stateChanges.some(s => s.id === d))));
       localStorage.setItem(LS_DP, JSON.stringify(dirtyProds.filter(id => !prodChanges.some(p => p.id === id))));
+      const deleteBatch = pushedDeleteIds;
+      if (Number(pushResult.productsDeleted) < deleteBatch.length) throw new Error('Permanent product deletion not acknowledged');
+      // Keep tombstone ids permanently so deleted products never reappear on future pulls.
+      // Keep blocked names permanently so seedProductsFromEntries won't re-seed them from sales history.
       if (dirtySettings) localStorage.setItem(LS_DSET, '0');
     }
     const since = localStorage.getItem(LS_LP) || '1970-01-01T00:00:00';
+    const deletedProducts = JSON.parse(localStorage.getItem(LS_DPX) || '[]');
+    if (deletedProducts.length) setSyncState('sync');
     const r2 = await fetch(SYNC_URL + '/api/pull?since=' + encodeURIComponent(since), { headers: { 'Authorization': 'Bearer ' + sessionKey } });
     if (r2.status === 401) { setSyncState('key'); syncing = false; return; }
     if (!r2.ok) throw new Error('pull ' + r2.status);
@@ -1224,9 +1459,18 @@ async function syncNow() {
       localStorage.setItem(LS_ST, JSON.stringify(states));
     }
     if (remoteProds && remoteProds.length) {
+      const deletedProductIds = new Set(JSON.parse(localStorage.getItem(LS_DPX) || '[]'));
       const map = {};
       loadProducts().forEach(p => { map[p.id] = p; });
-      remoteProds.forEach(rp => { const cur = map[rp.id]; if (!cur || (rp.updated_at || '') > (cur.updated_at || '')) map[rp.id] = rp; bump(rp.updated_at); });
+      const blockedNames = new Set(JSON.parse(localStorage.getItem('sn_deleted_product_names') || '[]'));
+      remoteProds.forEach(rp => {
+        if (deletedProductIds.has(rp.id)) { delete map[rp.id]; bump(rp.updated_at); return; }
+        // Block by name too: a product re-created elsewhere with the same name must not reappear.
+        if (blockedNames.has(String(rp.name || '').trim().toLowerCase())) { delete map[rp.id]; bump(rp.updated_at); return; }
+        const cur = map[rp.id];
+        if (!cur || (rp.updated_at || '') > (cur.updated_at || '')) map[rp.id] = rp;
+        bump(rp.updated_at);
+      });
       saveProducts(Object.values(map));
     }
     if (remoteSettings && remoteSettings.length) {
@@ -1264,7 +1508,12 @@ function syncSoon() { clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, 1
 /* ---------- bind ---------- */
 $('btnSetup').addEventListener('click', doSetup);
 $('loginKey').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
+$('setupKey').addEventListener('keydown', e => { if (e.key === 'Enter') doSetup(); });
 $('setupKey2').addEventListener('keydown', e => { if (e.key === 'Enter') doSetup(); });
+['setupKey', 'setupKey2'].forEach(id => { const el = $(id); if (el) el.addEventListener('input', refreshSetupState); });
+bindShowPassword('btnShowLogin', ['loginKey']);
+bindShowPassword('btnShowSetup', ['setupKey', 'setupKey2']);
+refreshSetupState();
 $('btnLogin').addEventListener('click', doLogin);
 $('btnLogout').addEventListener('click', doLogout);
 $('btnPrevDay').addEventListener('click', () => { const [y, m, d] = viewDate.split('-').map(Number); viewDate = localDay(new Date(y, m - 1, d - 1)); $('viewDate').value = viewDate; renderSell(); });
@@ -1276,11 +1525,20 @@ $('payQris').addEventListener('click', () => setPay('qris'));
 if ($('authShiftPagi')) $('authShiftPagi').addEventListener('click', () => setAuthShift('pagi'));
 if ($('authShiftSiang')) $('authShiftSiang').addEventListener('click', () => setAuthShift('siang'));
 if ($('authShiftLembur')) $('authShiftLembur').addEventListener('click', () => setAuthShift('lembur'));
-$('btnSave').addEventListener('click', saveManual);
+$('btnSave').addEventListener('click', addFromForm);
 $('fQty').addEventListener('input', updSub);
 $('fPrice').addEventListener('input', updSub);
 document.addEventListener('keydown', e => {
-  if (e.key === 'Enter' && ['fItem', 'fQty', 'fPrice'].includes(document.activeElement.id)) { e.preventDefault(); saveManual(); }
+  if (e.key === 'Enter' && ['fItem', 'fQty', 'fPrice'].includes(document.activeElement.id)) { e.preventDefault(); addFromForm(); }
+});
+if ($('btnCheckout')) $('btnCheckout').addEventListener('click', checkout);
+if ($('btnClearCart')) $('btnClearCart').addEventListener('click', () => clearCart());
+if ($('fPay')) $('fPay').addEventListener('input', updateChange);
+if ($('btnPayExact')) $('btnPayExact').addEventListener('click', () => { $('fPay').value = String(cartTotal()); updateChange(); });
+if ($('btnPayRound')) $('btnPayRound').addEventListener('click', () => {
+  const t = cartTotal();
+  $('fPay').value = String(Math.ceil(t / 5000) * 5000);
+  updateChange();
 });
 $('btnSaveProduct').addEventListener('click', saveProduct);
 $('btnCancelProduct').addEventListener('click', cancelProductForm);

@@ -76,17 +76,34 @@ input[type=date],input[type=month]{min-height:44px}
 .addform-wrap.collapsed{display:none}
 .empty{background:transparent;border:1.5px dashed var(--line);border-radius:14px;padding:20px;text-align:center;color:var(--muted);font-size:14px}
 
-/* cart */
-.cart-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
-#cartItems{display:flex;flex-direction:column;gap:8px;margin:6px 0}
-.citem{display:grid;grid-template-columns:1fr auto;gap:4px 10px;background:#0e1528;border:1px solid var(--line);border-radius:12px;padding:10px 12px}
-.citem .cname{font-weight:700;font-size:14px}
-.citem .csub{font-weight:800;color:var(--green)}
-.qtyctl{display:flex;gap:8px;align-items:center;grid-column:1/-1}
-.qtyctl button{width:36px;height:36px;border-radius:10px;border:1.5px solid var(--line);background:var(--card2);color:var(--ink);font-size:18px;font-weight:800;cursor:pointer}
-.qtyctl .q{font-weight:800;min-width:24px;text-align:center}
-.qtyctl .rm{margin-left:auto;color:var(--red);font-size:12px;width:auto;height:auto;padding:6px 10px}
-.cart-empty{text-align:center;color:var(--muted);padding:18px;border:1.5px dashed var(--line);border-radius:12px;font-size:14px;margin:6px 0}
+/* purchase cart */
+.cart-row{display:grid;grid-template-columns:1fr auto;gap:6px 10px;background:#0e1528;border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:8px}
+.cart-info b{font-size:14px}
+.cart-info small{display:block;color:var(--muted);font-size:12px}
+.cart-qty{display:flex;align-items:center;gap:6px;justify-self:end}
+.cart-qty .btn{padding:4px 10px;min-width:34px;line-height:1.2;font-size:15px}
+.cart-qty span{font-weight:800;min-width:20px;text-align:center;font-size:14px}
+.cart-sub{font-weight:800;color:var(--green);align-self:center;font-size:14px}
+.cart-del{color:var(--red);padding:4px 9px;line-height:1.2}
+#cartEmpty{margin:8px 0}
+#cashRow{margin-bottom:4px}
+#cashRow .row2{margin:6px 0}
+
+/* purchase list */
+.purchase-row{width:100%;display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:8px;background:#0e1528;border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:8px;color:var(--ink);text-align:left;cursor:pointer;font:inherit}
+.purchase-row:active{transform:scale(.99);border-color:var(--green)}
+.purchase-row .p-no{font-weight:800;font-size:13px;color:var(--brand)}
+.purchase-row .p-meta{color:var(--muted);font-size:12px}
+.purchase-row b{font-weight:800;color:var(--green);font-size:14px}
+
+/* receipt */
+.receipt{display:flex;flex-direction:column;gap:6px;padding-bottom:4px}
+.r-shop{font-weight:800;font-size:16px;text-align:center}
+.r-sub{text-align:center;color:var(--muted);font-size:12px;margin-bottom:4px}
+.r-tbl{width:100%;border-collapse:collapse;font-size:13px;margin:6px 0}
+.r-tbl th{text-align:left;color:var(--muted);font-weight:700;font-size:11px;text-transform:uppercase;padding:4px;border-bottom:1px solid var(--line)}
+.r-tbl td{padding:4px;border-bottom:1px dashed var(--line)}
+.r-tbl th:nth-child(n+2),.r-tbl td:nth-child(n+2){text-align:right}
 .pay-seg{display:flex;gap:8px;margin:10px 0}
 .pay-seg button{flex:1;padding:13px;border-radius:12px;border:1.5px solid var(--line);background:#0e1528;color:var(--ink);font-weight:800;font-size:15px;cursor:pointer;min-height:48px}
 .pay-seg button.active-cash{background:#052e22;border-color:var(--green);color:var(--green)}
