@@ -55,10 +55,17 @@ CREATE TABLE IF NOT EXISTS entries (
     subtotal REAL NOT NULL DEFAULT 0,
     payment TEXT NOT NULL DEFAULT 'cash',
     note TEXT DEFAULT '',
+    note_id TEXT DEFAULT '',
+    purchase_id TEXT DEFAULT '',
+    pay REAL NOT NULL DEFAULT 0,
+    change REAL NOT NULL DEFAULT 0,
+    fee REAL NOT NULL DEFAULT 0,
+    deleted INTEGER NOT NULL DEFAULT 0,
     created_at TEXT DEFAULT '',
     updated_at TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_entries_date ON entries(date);
+CREATE INDEX IF NOT EXISTS idx_entries_purchase ON entries(purchase_id);
 """
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -106,6 +113,18 @@ def get_setting(con, key, default=""):
 def init_db():
     con = db()
     con.executescript(SCHEMA)
+    # Backfill columns for existing databases created before this schema update.
+    existing = {row["name"] for row in con.execute("PRAGMA table_info(entries)").fetchall()}
+    for col, decl in (
+        ("note_id", "TEXT DEFAULT ''"),
+        ("purchase_id", "TEXT DEFAULT ''"),
+        ("pay", "REAL NOT NULL DEFAULT 0"),
+        ("change", "REAL NOT NULL DEFAULT 0"),
+        ("fee", "REAL NOT NULL DEFAULT 0"),
+        ("deleted", "INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if col not in existing:
+            con.execute(f"ALTER TABLE entries ADD COLUMN {col} {decl}")
     con.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('shop_name','My Sales Notes')")
     con.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('currency','Rp')")
     con.commit()
@@ -406,10 +425,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "price_cant_be_negative"}, 400)
                 sub = round(qty * price, 2)
                 now = datetime.now().isoformat(timespec="seconds")
+                note_id = str(body.get("note_id") or "")
+                purchase_id = str(body.get("purchase_id") or "")
+                pay = round(float(body.get("pay", 0) or 0), 2)
+                change_amt = round(float(body.get("change", 0) or 0), 2)
+                fee = round(float(body.get("fee", 0) or 0), 2)
+                deleted = int(body.get("deleted", 0) or 0)
                 cur = con.execute(
-                    "INSERT INTO entries(date,item,qty,price,subtotal,payment,note,created_at,updated_at)"
-                    " VALUES(?,?,?,?,?,?,?,?,?)",
-                    (day, item, qty, price, sub, payment, note, now, now))
+                    "INSERT INTO entries(date,item,qty,price,subtotal,payment,note,note_id,purchase_id,pay,change,fee,deleted,created_at,updated_at)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (day, item, qty, price, sub, payment, note, note_id, purchase_id, pay, change_amt, fee, deleted, now, now))
                 con.commit()
                 r = con.execute("SELECT * FROM entries WHERE id=?", (cur.lastrowid,)).fetchone()
                 out = dict(r)
@@ -437,10 +462,17 @@ class Handler(BaseHTTPRequestHandler):
                         note = (e.get("note") or "")[:500]
                         sub = round(qty * price, 2)
                         now = e.get("created_at") or datetime.now().isoformat(timespec="seconds")
+                        note_id = str(e.get("note_id") or "")
+                        purchase_id = str(e.get("purchase_id") or "")
+                        pay = round(float(e.get("pay", 0) or 0), 2)
+                        change_amt = round(float(e.get("change", 0) or 0), 2)
+                        fee = round(float(e.get("fee", 0) or 0), 2)
+                        deleted = int(e.get("deleted", 0) or 0)
                         con.execute(
-                            "INSERT INTO entries(date,item,qty,price,subtotal,payment,note,created_at,updated_at)"
-                            " VALUES(?,?,?,?,?,?,?,?,?)",
-                            (day, item, qty, price, sub, payment, note, now, now))
+                            "INSERT INTO entries(date,item,qty,price,subtotal,payment,note,note_id,purchase_id,pay,change,fee,deleted,created_at,updated_at)"
+                            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            (day, item, qty, price, sub, payment, note, note_id, purchase_id,
+                             pay, change_amt, fee, deleted, now, now))
                         n += 1
                     except Exception:
                         pass
@@ -501,12 +533,38 @@ class Handler(BaseHTTPRequestHandler):
                     d["payment"] = norm_payment(body["payment"])
                 if "note" in body and body["note"] is not None:
                     d["note"] = str(body["note"])[:500]
+                if "purchase_id" in body:
+                    d["purchase_id"] = str(body["purchase_id"] or "")
+                if "note_id" in body:
+                    d["note_id"] = str(body["note_id"] or "")
+                if "pay" in body:
+                    try:
+                        d["pay"] = round(float(body["pay"] or 0), 2)
+                    except (ValueError, TypeError):
+                        return self.send_json({"error": "bad_pay"}, 400)
+                if "change" in body:
+                    try:
+                        d["change"] = round(float(body["change"] or 0), 2)
+                    except (ValueError, TypeError):
+                        return self.send_json({"error": "bad_change"}, 400)
+                if "fee" in body:
+                    try:
+                        d["fee"] = round(float(body["fee"] or 0), 2)
+                    except (ValueError, TypeError):
+                        return self.send_json({"error": "bad_fee"}, 400)
+                if "deleted" in body:
+                    try:
+                        d["deleted"] = int(body["deleted"] or 0)
+                    except (ValueError, TypeError):
+                        return self.send_json({"error": "bad_deleted"}, 400)
                 d["subtotal"] = round(float(d["qty"]) * float(d["price"]), 2)
                 d["updated_at"] = datetime.now().isoformat(timespec="seconds")
                 con.execute(
-                    "UPDATE entries SET date=?,item=?,qty=?,price=?,subtotal=?,payment=?,note=?,updated_at=? WHERE id=?",
+                    "UPDATE entries SET date=?,item=?,qty=?,price=?,subtotal=?,payment=?,note=?,note_id=?,purchase_id=?,pay=?,change=?,fee=?,deleted=?,updated_at=? WHERE id=?",
                     (d["date"], d["item"], d["qty"], d["price"], d["subtotal"],
-                     d["payment"], d["note"], d["updated_at"], eid))
+                     d["payment"], d["note"], d["note_id"], d["purchase_id"],
+                     d["pay"], d["change"], d["fee"], d["deleted"],
+                     d["updated_at"], eid))
                 con.commit()
                 r = con.execute("SELECT * FROM entries WHERE id=?", (eid,)).fetchone()
                 out = dict(r)
