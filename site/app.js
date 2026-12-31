@@ -34,6 +34,7 @@ const LS_PD = 'sn_products', LS_DP = 'sn_dirty_products';
 const LS_DPX = 'sn_deleted_products';
 const LS_SU = 'sn_settings_updated', LS_DSET = 'sn_dirty_settings';
 const LS_CART = 'sn_cart';
+const QRIS_FEE_RATE = 0.007; // 0.70% fee on QRIS charges
 const LS_SH = 'sn_last_shift', SS_SH = 'sn_shift';
 const loadEntries = () => { try { return JSON.parse(localStorage.getItem(LS_E)) || []; } catch (e) { return []; } };
 const saveEntries = l => localStorage.setItem(LS_E, JSON.stringify(l));
@@ -669,12 +670,18 @@ function findPurchase(pid) {
   const first = lines[0];
   const s = summarize(lines);
   const note = loadNotes().find(n => n.id === first.note_id);
+  const cashLines = lines.filter(l => l.payment === 'cash');
+  const qrisLines = lines.filter(l => l.payment === 'qris');
+  const cashTotal = Math.round(cashLines.reduce((s, l) => s + (Number(l.subtotal) || 0), 0) * 100) / 100;
+  const qrisTotal = Math.round(qrisLines.reduce((s, l) => s + (Number(l.subtotal) || 0), 0) * 100) / 100;
+  const qrisFeeTotal = Math.round(qrisLines.reduce((s, l) => s + (Number(l.fee) || 0), 0) * 100) / 100;
   return {
     id: pid, lines, date: first.date, at: first.created_at,
     shift: normShift(note ? note.shift : 'pagi'),
     payment: first.payment === 'qris' ? 'qris' : 'cash',
     pay: Number(first.pay) || 0, change: Number(first.change) || 0,
     total: s.total, count: lines.length,
+    cashTotal, qrisTotal, qrisFeeTotal,
   };
 }
 function purchasesForDay(date) {
@@ -720,7 +727,10 @@ function openReceipt(pid) {
       <table class="r-tbl"><thead><tr><th>Barang</th><th>Qty</th><th>Harga</th><th>Subtotal</th></tr></thead>
         <tbody>${p.lines.map(l => `<tr><td>${esc(l.item)}</td><td>${esc(l.qty)}</td><td>${esc(money(l.price))}</td><td>${esc(money(l.subtotal))}</td></tr>`).join('')}</tbody></table>
       <div class="trow grand"><span>Total</span><b>${esc(money(p.total))}</b></div>
-      <div class="trow"><span>${p.payment === 'qris' ? 'QRIS' : 'Tunai'}</span><b>${esc(money(p.payment === 'qris' ? p.total : p.pay))}</b></div>
+      <div class="trow"><span>💵 Cash</span><b>${esc(money(p.cashTotal || 0))}</b></div>
+      <div class="trow"><span>📱 QRIS</span><b>${esc(money(p.qrisTotal || 0))}</b></div>
+      ${p.qrisFeeTotal > 0 ? `<div class="trow"><span>Fee 0.70%</span><b>${esc(money(p.qrisFeeTotal))}</b></div>
+      <div class="trow grand"><span>Total + fee</span><b>${esc(money(p.total + p.qrisFeeTotal))}</b></div>` : ``}
       ${p.payment === 'qris' ? '' : `<div class="trow"><span>Kembalian</span><b>${esc(money(p.change))}</b></div>`}
       <div class="muted small">${p.count} item · tersimpan otomatis</div>
     </div>`;
@@ -741,7 +751,12 @@ function receiptText(p) {
   p.lines.forEach(l => lines.push(l.item + ' — ' + l.qty + ' x ' + money(l.price) + ' = ' + money(l.subtotal)));
   lines.push('---------------------------');
   lines.push('Total     : ' + money(p.total));
-  lines.push((p.payment === 'qris' ? 'QRIS' : 'Tunai') + '     : ' + money(p.payment === 'qris' ? p.total : p.pay));
+  lines.push('Cash      : ' + money(p.cashTotal || 0));
+  lines.push('QRIS      : ' + money(p.qrisTotal || 0));
+  if (p.qrisFeeTotal > 0) {
+    lines.push('Fee 0.70% : ' + money(p.qrisFeeTotal));
+    lines.push('Total + fee: ' + money(p.total + p.qrisFeeTotal));
+  }
   if (p.payment !== 'qris') lines.push('Kembalian : ' + money(p.change));
   return lines.join('\n');
 }
