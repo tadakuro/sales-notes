@@ -767,48 +767,92 @@ async function copyReceipt(p) {
 function renderDayList(list) {
   const box = $('entries'); box.innerHTML = '';
   $('entriesEmpty').classList.toggle('hidden', list.length > 0);
-  const byId = {};
-  loadNotes().forEach(n => { byId[n.id] = n; });
-  const groups = {};
-  list.forEach(e => { const k = e.note_id || ''; (groups[k] = groups[k] || []).push(e); });
-  Object.keys(groups)
-    .sort((a, b) => {
-      const na = byId[a], nb = byId[b];
-      const sa = na ? normShift(na.shift) : 'pagi', sb = nb ? normShift(nb.shift) : 'pagi';
-      if (sa !== sb) return (SHIFT_ORDER[sa] ?? 0) - (SHIFT_ORDER[sb] ?? 0);
-      return String(na ? na.created_at : '').localeCompare(String(nb ? nb.created_at : ''));
-    })
-    .forEach(nid => {
-      const n = byId[nid];
-      const items = groups[nid].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
-      const s = summarize(items);
-      const sec = document.createElement('div');
-      sec.className = 'note-sec';
-      const locked = nid && isClosed(nid);
-      const badge = n ? shiftBadge(n.shift) : '☀️ Pagi';
-      const head = document.createElement('div');
-      head.className = 'note-sec-head';
-      head.innerHTML = `<b>${locked ? '🔒' : '📝'} ${esc(n ? n.title : 'Catatan')} · ${badge}</b><span>${items.length} item · ${esc(money(s.total))}</span>`;
-      if (nid && n) {
-        const lb = document.createElement('button');
-        lb.className = 'btn small ghost';
-        lb.textContent = locked ? 'Buka' : '🔒 Kunci';
-        lb.addEventListener('click', () => { locked ? reopenNote(nid) : closeNote(nid); });
-        head.appendChild(lb);
-      }
-      sec.appendChild(head);
-      items.forEach(e => {
-        const d = document.createElement('div');
-        d.className = 'entry';
-        d.innerHTML = `<div><div class="ename">${esc(e.item)}</div>
-          <div class="emeta">${e.qty} × ${esc(money(e.price))} · <span class="paybadge ${e.payment}">${e.payment === 'qris' ? 'QRIS' : 'Cash'}</span></div></div>
-          <div class="esub">${esc(money(e.subtotal))}</div>
-          ${locked ? '' : '<div class="eactions"><button class="btn small ghost">Hapus</button></div>'}`;
-        if (!locked) d.querySelector('button').addEventListener('click', () => delEntry(e.id));
-        sec.appendChild(d);
-      });
-      box.appendChild(sec);
+  const notes = {}; loadNotes().forEach(n => { notes[n.id] = n; });
+
+  // Pisahkan entri: yang punya purchase_id (struk baru) dan yang tidak (legacy/item tunggal)
+  const withPid = list.filter(e => e.purchase_id);
+  const withoutPid = list.filter(e => !e.purchase_id);
+
+  // ---- Struk baru (dengan purchase_id): tampilkan sebagai receipt row ----
+  const byPid = {};
+  withPid.forEach(e => { (byPid[e.purchase_id] = byPid[e.purchase_id] || []).push(e); });
+  Object.values(byPid).forEach(lines => {
+    const first = lines[0];
+    const n = notes[first.note_id] || {};
+    const p = {
+      id: first.purchase_id,
+      lines: lines,
+      date: first.date,
+      at: String(first.created_at || first.updated_at || ''),
+      shift: normShift(n.shift || 'pagi'),
+      payment: first.payment === 'qris' ? 'qris' : 'cash',
+      total: Math.round(lines.reduce((s, l) => s + (Number(l.subtotal) || 0), 0) * 100) / 100,
+      count: lines.length,
+      cashTotal: Math.round(lines.filter(l => l.payment === 'cash').reduce((s, l) => s + (Number(l.subtotal) || 0), 0) * 100) / 100,
+      qrisTotal: Math.round(lines.filter(l => l.payment === 'qris').reduce((s, l) => s + (Number(l.subtotal) || 0), 0) * 100) / 100,
+      qrisFeeTotal: Math.round(lines.reduce((s, l) => s + (Number(l.fee) || 0), 0) * 100) / 100,
+    };
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'purchase-row';
+    const meta = `${esc(timeOf(p.at))} · ${esc(shiftLabel(p.shift))} · ${p.count} item · <span class="paybadge ${p.payment}">${p.payment === 'qris' ? 'QRIS' : 'Cash'}</span>`;
+    b.innerHTML = `<span class="p-no">#${esc(receiptNo(p.id))}</span>
+      <span class="p-meta">${meta}</span>
+      <b>${esc(money(p.total))}</b>
+      <button type="button" class="btn-delete-struk" title="Hapus struk dan semua itemnya">🗑</button>`;
+    b.addEventListener('click', () => openReceipt(p.id));
+    b.querySelector('.btn-delete-struk').addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      deletePurchase(p.id);
     });
+    box.appendChild(b);
+  });
+
+  // ---- Legacy (tanpa purchase_id): tampilkan item per item, grup per note_id ----
+  if (withoutPid.length) {
+    const byId = {};
+    loadNotes().forEach(n => { byId[n.id] = n; });
+    const groups = {};
+    withoutPid.forEach(e => { const k = e.note_id || ''; (groups[k] = groups[k] || []).push(e); });
+    Object.keys(groups)
+      .sort((a, b) => {
+        const na = byId[a], nb = byId[b];
+        const sa = na ? normShift(na.shift) : 'pagi', sb = nb ? normShift(nb.shift) : 'pagi';
+        if (sa !== sb) return (SHIFT_ORDER[sa] ?? 0) - (SHIFT_ORDER[sb] ?? 0);
+        return String(na ? na.created_at : '').localeCompare(String(nb ? nb.created_at : ''));
+      })
+      .forEach(nid => {
+        const n = byId[nid];
+        const items = groups[nid].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+        const s = summarize(items);
+        const sec = document.createElement('div');
+        sec.className = 'note-sec';
+        const locked = nid && isClosed(nid);
+        const badge = n ? shiftBadge(n.shift) : '☀️ Pagi';
+        const head = document.createElement('div');
+        head.className = 'note-sec-head';
+        head.innerHTML = `<b>${locked ? '🔒' : '📝'} ${esc(n ? n.title : 'Catatan')} · ${badge}</b><span>${items.length} item · ${esc(money(s.total))}</span>`;
+        if (nid && n) {
+          const lb = document.createElement('button');
+          lb.className = 'btn small ghost';
+          lb.textContent = locked ? 'Buka' : '🔒 Kunci';
+          lb.addEventListener('click', () => { locked ? reopenNote(nid) : closeNote(nid); });
+          head.appendChild(lb);
+        }
+        sec.appendChild(head);
+        items.forEach(e => {
+          const d = document.createElement('div');
+          d.className = 'entry';
+          d.innerHTML = `<div><div class="ename">${esc(e.item)}</div>
+            <div class="emeta">${e.qty} × ${esc(money(e.price))} · <span class="paybadge ${e.payment}">${e.payment === 'qris' ? 'QRIS' : 'Cash'}</span></div></div>
+            <div class="esub">${esc(money(e.subtotal))}</div>
+            ${locked ? '' : '<div class="eactions"><button class="btn small ghost">Hapus</button></div>'}`;
+          if (!locked) d.querySelector('button').addEventListener('click', () => delEntry(e.id));
+          sec.appendChild(d);
+        });
+        box.appendChild(sec);
+      });
+  }
 }
 function delEntry(id) {
   if (!confirm('Hapus penjualan ini?')) return;
