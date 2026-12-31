@@ -540,7 +540,7 @@ function renderSell() {
     const al = $('activeShiftLabel');
     if (al) al.textContent = shiftBadge(viewShift);
   } catch (e) {}
-  renderDayList(list); renderCart(); renderPurchases(); loadHeader();
+  renderReceipts(); renderCart(); renderPurchases(); loadHeader();
 }
 /* tapping a product drops it straight into the cart (qty 1, merges repeats) */
 function addProductToCart(name, price, qty = 1) {
@@ -648,7 +648,7 @@ function checkout() {
     all.push({
       id, note_id: note.id, purchase_id: pid, date: viewDate,
       item: l.item, qty: l.qty, price: l.price, subtotal: lineSub(l),
-      payment: payMethod, note: '', pay: received, change: changeAmt,
+      payment: payMethod, note: '', pay: received, change: changeAmt, fee: cash ? 0 : Math.round(total * QRIS_FEE_RATE * 100) / 100,
       created_at: now, updated_at: now, deleted: 0,
     });
     markDirty(id);
@@ -794,6 +794,119 @@ function renderDayList(list) {
       });
       box.appendChild(sec);
     });
+}
+/* Penjualan: tampilkan struk di daftar penjualan.
+   - Data lama (tanpa purchase_id) digabung menjadi SATU struk per hari.
+   - Data baru (dengan purchase_id) setiap struk punya data sendiri:
+     id struk, item, qty, harga, subtotal, total. Disimpan ke DB sebagai struk. */
+function receiptsForDay(date) {
+  const all = loadEntries().filter(e => !e.deleted && e.date === date);
+  const notes = {}; loadNotes().forEach(n => { notes[n.id] = n; });
+  const groups = [];
+
+  // Struk baru: grouped per purchase_id
+  const byPid = {};
+  const withPid = all.filter(e => e.purchase_id);
+  withPid.forEach(e => { (byPid[e.purchase_id] = byPid[e.purchase_id] || []).push(e); });
+  Object.values(byPid).forEach(lines => {
+    const first = lines[0];
+    const n = notes[first.note_id] || {};
+    groups.push({
+      id: first.purchase_id,
+      type: 'receipt',
+      lines: lines,
+      date: first.date,
+      at: String(first.created_at || first.updated_at || ''),
+      shift: normShift(n.shift || 'pagi'),
+      payment: first.payment === 'qris' ? 'qris' : 'cash',
+      total: Math.round(lines.reduce((s, l) => s + (Number(l.subtotal) || 0), 0) * 100) / 100,
+      count: lines.length,
+      feeTotal: Math.round(lines.reduce((s, l) => s + (Number(l.fee) || 0), 0) * 100) / 100,
+    });
+  });
+
+  // Data lama (tanpa purchase_id): SATU struk untuk semua entri legacy hari itu
+  const withoutPid = all.filter(e => !e.purchase_id);
+  if (withoutPid.length) {
+    const first = withoutPid[0];
+    const n = notes[first.note_id] || {};
+    groups.push({
+      id: 'legacy_' + date,
+      type: 'legacy',
+      lines: withoutPid,
+      date: first.date,
+      at: String(first.created_at || first.updated_at || ''),
+      shift: normShift(n.shift || 'pagi'),
+      payment: withoutPid.some(l => l.payment === 'qris') ? 'qris' : 'cash',
+      total: Math.round(withoutPid.reduce((s, l) => s + (Number(l.subtotal) || 0), 0) * 100) / 100,
+      count: withoutPid.length,
+      feeTotal: Math.round(withoutPid.reduce((s, l) => s + (Number(l.fee) || 0), 0) * 100) / 100,
+    });
+  }
+
+  return groups.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+}
+function renderReceipts() {
+  const box = $('entries'); if (!box) return;
+  const rows = receiptsForDay(viewDate || todayStr());
+  box.innerHTML = '';
+  const empty = $('entriesEmpty');
+  if (empty) empty.classList.toggle('hidden', rows.length > 0);
+  rows.forEach(p => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'purchase-row';
+    const meta = `${esc(timeOf(p.at))} · ${esc(shiftLabel(p.shift))} · ${p.count} item · <span class="paybadge ${p.payment}">${p.payment === 'qris' ? 'QRIS' : 'Cash'}</span>`;
+    if (p.type === 'legacy') {
+      b.innerHTML = `<span class="p-no">#${esc(String(p.id).replace('legacy_', ''))}</span>
+        <span class="p-meta">${meta}</span>
+        <b>${esc(money(p.total))}</b>
+        <button type="button" class="btn-delete-struk" title="Hapus struk data lama">🗑</button>`;
+      b.addEventListener('click', () => openLegacyReceipt(p));
+      b.querySelector('.btn-delete-struk').addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (!confirm(`Hapus struk data lama #${esc(String(p.id).replace('legacy_', ''))}?\nSemua ${p.count} item akan dihapus.`)) return;
+        const all = loadEntries();
+        const kept = all.filter(x => !(x.date === p.date && !x.purchase_id && !x.deleted));
+        kept.forEach(x => markDirty(x.id));
+        saveEntries(kept);
+        renderSell(); renderStats(); syncSoon();
+        toast('Struk data lama dihapus · ' + (all.length - kept.length) + ' item', 'ok');
+      });
+    } else {
+      b.innerHTML = `<span class="p-no">#${esc(receiptNo(p.id))}</span>
+        <span class="p-meta">${meta}</span>
+        <b>${esc(money(p.total))}</b>
+        <button type="button" class="btn-delete-struk" title="Hapus struk dan semua itemnya">🗑</button>`;
+      b.addEventListener('click', () => openReceipt(p.id));
+      b.querySelector('.btn-delete-struk').addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        deletePurchase(p.id);
+      });
+    }
+    box.appendChild(b);
+  });
+}
+/* Buka detail struk data lama (tanpa purchase_id) dalam modal. */
+function openLegacyReceipt(p) {
+  openModal('🧾 Struk Data Lama #' + esc(String(p.id).replace('legacy_', '')));
+  const shop = settings.shop_name || 'My Sales Notes';
+  const body = $('modalBody');
+  body.innerHTML = `<div class="receipt">
+      <div class="r-shop">${esc(shop)}</div>
+      <div class="r-sub">${esc(p.date)} · ${esc(timeOf(p.at))} · ${esc(shiftLabel(p.shift))}</div>
+      <table class="r-tbl"><thead><tr><th>Barang</th><th>Qty</th><th>Harga</th><th>Subtotal</th></tr></thead>
+        <tbody>${p.lines.map(l => `<tr><td>${esc(l.item)}</td><td>${esc(l.qty)}</td><td>${esc(money(l.price))}</td><td>${esc(money(l.subtotal))}</td></tr>`).join('')}</tbody></table>
+      <div class="trow grand"><span>Total</span><b>${esc(money(p.total))}</b></div>
+      ${p.payment === 'qris' ? `<div class="trow"><span>Fee 0.70%</span><b>${esc(money(p.feeTotal || 0))}</b></div>
+      <div class="trow grand"><span>Total + fee</span><b>${esc(money(p.total + (p.feeTotal || 0)))}</b></div>` : `<div class="trow"><span>Tunai</span><b>${esc(money(p.pay))}</b></div>`}
+      ${p.payment === 'qris' ? '' : `<div class="trow"><span>Kembalian</span><b>${esc(money(p.change))}</b></div>`}
+      <div class="muted small">${p.count} item · data lama (gabung dalam satu struk)</div>
+    </div>`;
+  const foot = $('modalFoot');
+  foot.classList.remove('hidden');
+  foot.innerHTML = `<button id="btnCloseReceipt" class="btn ghost">Tutup</button>`;
+  $('btnCloseReceipt').addEventListener('click', closeModal);
 }
 function delEntry(id) {
   if (!confirm('Hapus penjualan ini?')) return;
