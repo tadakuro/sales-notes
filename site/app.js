@@ -854,6 +854,31 @@ function renderDayList(list) {
       });
   }
 }
+function deletePurchase(pid) {
+  if (!confirm('Hapus struk ini dan semua itemnya?')) return;
+  const all = loadEntries();
+  const lines = all.filter(e => e.purchase_id === pid);
+  if (!lines.length) return;
+  const noteId = lines[0].note_id;
+  if (noteId && isClosed(noteId)) { toast('Catatan dikunci 🔒 — buka dulu untuk menghapus struk', 'err'); return; }
+  const now = nowIso();
+  let changed = 0;
+  for (const e of all) {
+    if (e.purchase_id === pid && !e.deleted) {
+      e.deleted = 1;
+      e.updated_at = now;
+      markDirty(e.id);
+      changed++;
+    }
+  }
+  if (changed) {
+    saveEntries(all);
+    renderPurchases(); renderSell(); renderStats();
+    syncSoon();
+    toast('Struk dihapus (' + changed + ' item)', 'ok');
+  }
+}
+
 function delEntry(id) {
   if (!confirm('Hapus penjualan ini?')) return;
   const all = loadEntries();
