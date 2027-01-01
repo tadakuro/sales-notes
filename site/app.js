@@ -649,7 +649,7 @@ function checkout() {
     all.push({
       id, note_id: note.id, purchase_id: pid, date: viewDate,
       item: l.item, qty: l.qty, price: l.price, subtotal: lineSub(l),
-      payment: payMethod, note: '', pay: received, change: changeAmt, fee: cash ? 0 : Math.round(lineSub(l) * QRIS_FEE_RATE * 100) / 100,
+      payment: payMethod, note: '', pay: received, change: changeAmt, fee: 0,
       created_at: now, updated_at: now, deleted: 0,
     });
     markDirty(id);
@@ -683,7 +683,7 @@ function findPurchase(pid) {
   const qrisLines = lines.filter(l => l.payment === 'qris');
   const cashTotal = Math.round(cashLines.reduce((s, l) => s + (Number(l.subtotal) || 0), 0) * 100) / 100;
   const qrisTotal = Math.round(qrisLines.reduce((s, l) => s + (Number(l.subtotal) || 0), 0) * 100) / 100;
-  const qrisFeeTotal = Math.round(qrisLines.reduce((s, l) => s + (Number(l.fee) || 0), 0) * 100) / 100;
+  const qrisFeeTotal = Math.round(qrisTotal * QRIS_FEE_RATE * 100) / 100;
   return {
     id: pid, lines, date: first.date, at: first.created_at,
     shift: normShift(note ? note.shift : 'pagi'),
@@ -805,7 +805,7 @@ function renderDayList(list) {
       count: lines.length,
       cashTotal: Math.round(lines.filter(l => l.payment === 'cash').reduce((s, l) => s + (Number(l.subtotal) || 0), 0) * 100) / 100,
       qrisTotal: Math.round(lines.filter(l => l.payment === 'qris').reduce((s, l) => s + (Number(l.subtotal) || 0), 0) * 100) / 100,
-      qrisFeeTotal: Math.round(lines.reduce((s, l) => s + (Number(l.fee) || 0), 0) * 100) / 100,
+      qrisFeeTotal: Math.round(lines.filter(l => l.payment === 'qris').reduce((s, l) => s + (Number(l.subtotal) || 0), 0) * 100 * QRIS_FEE_RATE * 100) / 100,
     };
     const b = document.createElement('button');
     b.type = 'button';
