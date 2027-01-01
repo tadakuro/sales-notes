@@ -665,11 +665,22 @@ function checkout() {
 function findPurchase(pid) {
   let lines;
   if (String(pid).startsWith('legacy-')) {
-    // Legacy group: entries without purchase_id, grouped by note_id
-    const noteId = String(pid).slice('legacy-'.length);
-    lines = loadEntries()
-      .filter(e => !e.purchase_id && e.note_id === noteId && !e.deleted)
-      .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+    const suffix = String(pid).slice('legacy-'.length);
+    // Could be a legacy note_id group, or a single entry (no purchase_id, no note_id)
+    const single = loadEntries().find(e => !e.purchase_id && !e.note_id && String(e.id) === suffix && !e.deleted);
+    if (single) {
+      lines = [single];
+    } else {
+      // Legacy group: entries without purchase_id, grouped by note_id
+      lines = loadEntries()
+        .filter(e => !e.purchase_id && e.note_id === suffix && !e.deleted)
+        .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+    }
+  } else if (String(pid).startsWith('single-')) {
+    const suffix = String(pid).slice('single-'.length);
+    const parts = suffix.split(':');
+    const eid = parts[parts.length - 1];
+    lines = loadEntries().filter(e => String(e.id) === eid && !e.deleted);
   } else {
     lines = loadEntries()
       .filter(e => e.purchase_id === pid && !e.deleted)
@@ -696,13 +707,15 @@ function findPurchase(pid) {
 function purchasesForDay(date) {
   const ids = new Set();
   const legacyNotes = new Set();
+  const singles = new Set();
   loadEntries().forEach(e => {
     if (!e.deleted && e.date === date) {
       if (e.purchase_id) ids.add(e.purchase_id);
       else if (e.note_id) legacyNotes.add('legacy-' + e.note_id);
+      else singles.add('legacy-' + e.id);
     }
   });
-  return [...ids, ...legacyNotes].map(findPurchase).filter(Boolean)
+  return [...ids, ...legacyNotes, ...singles].map(findPurchase).filter(Boolean)
     .sort((a, b) => String(b.at).localeCompare(String(a.at)));
 }
 function receiptNo(pid) { return String(pid).replace(/^p/, '').slice(-6).toUpperCase(); }
@@ -784,15 +797,27 @@ function renderDayList(list) {
   $('entriesEmpty').classList.toggle('hidden', list.length > 0);
   const notes = {}; loadNotes().forEach(n => { notes[n.id] = n; });
 
-  // Grup semua entri menjadi struk: dengan purchase_id atau grup per note_id (legacy).
+  // Grup entri menjadi struk:
+  //  - Dengan purchase_id: grup per purchase_id (struk baru dari checkout)
+  //  - Tanpa purchase_id tapi ada note_id: grup per note_id (legacy, satu catatan = satu struk)
+  //  - Tanpa keduanya: setiap entri sendiri (jangan digabungkan)
   const groups = {};
+  let seq = 0;
   list.forEach(e => {
-    const key = e.purchase_id || ('note:' + (e.note_id || ''));
+    let key;
+    if (e.purchase_id) {
+      key = 'pid:' + e.purchase_id;
+    } else if (e.note_id) {
+      key = 'note:' + e.note_id;
+    } else {
+      key = 'single:' + (++seq) + ':' + e.id;
+    }
     (groups[key] = groups[key] || []).push(e);
   });
   Object.values(groups).forEach(lines => {
     const first = lines[0];
-    const pid = first.purchase_id || ('legacy-' + first.note_id);
+    const isPid = Boolean(first.purchase_id);
+    const pid = isPid ? first.purchase_id : ('legacy-' + first.note_id || first.id);
     const n = notes[first.note_id] || {};
     const p = {
       id: pid,
@@ -827,16 +852,30 @@ function deletePurchase(pid) {
   if (!confirm('Hapus struk ini dan semua itemnya?')) return;
   const all = loadEntries();
   const isLegacy = String(pid).startsWith('legacy-');
-  const lines = all.filter(e =>
-    !e.deleted && (isLegacy ? (!e.purchase_id && e.note_id === String(pid).slice('legacy-'.length)) : e.purchase_id === pid)
-  );
+  let lines;
+  if (isLegacy) {
+    const suffix = String(pid).slice('legacy-'.length);
+    // Single entry (no purchase_id, no note_id)
+    const single = all.find(e => !e.purchase_id && !e.note_id && String(e.id) === suffix && !e.deleted);
+    if (single) {
+      lines = [single];
+    } else {
+      // Legacy group by note_id
+      lines = all.filter(e => !e.purchase_id && e.note_id === suffix && !e.deleted);
+    }
+  } else {
+    lines = all.filter(e => e.purchase_id === pid && !e.deleted);
+  }
   if (!lines.length) return;
   const noteId = lines[0].note_id;
   if (noteId && isClosed(noteId)) { toast('Catatan dikunci 🔒 — buka dulu untuk menghapus struk', 'err'); return; }
   const now = nowIso();
   let changed = 0;
   for (const e of all) {
-    if (!e.deleted && (isLegacy ? (!e.purchase_id && e.note_id === String(pid).slice('legacy-'.length)) : e.purchase_id === pid)) {
+    const match = isLegacy
+      ? (!e.purchase_id && (!e.note_id ? String(e.id) === String(pid).slice('legacy-'.length) : e.note_id === String(pid).slice('legacy-'.length)) && !e.deleted)
+      : (e.purchase_id === pid && !e.deleted);
+    if (match) {
       e.deleted = 1;
       e.updated_at = now;
       markDirty(e.id);
