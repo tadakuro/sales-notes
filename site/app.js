@@ -649,7 +649,7 @@ function checkout() {
     all.push({
       id, note_id: note.id, purchase_id: pid, date: viewDate,
       item: l.item, qty: l.qty, price: l.price, subtotal: lineSub(l),
-      payment: payMethod, note: '', pay: received, change: changeAmt, fee: cash ? 0 : Math.round(total * QRIS_FEE_RATE * 100) / 100,
+      payment: payMethod, note: '', pay: received, change: changeAmt, fee: cash ? 0 : Math.round(lineSub(l) * QRIS_FEE_RATE * 100) / 100,
       created_at: now, updated_at: now, deleted: 0,
     });
     markDirty(id);
