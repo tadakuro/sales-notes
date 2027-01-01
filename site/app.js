@@ -663,9 +663,18 @@ function checkout() {
   toast(count + ' item dibayar ✓ ' + money(total), 'ok', 2600);
 }
 function findPurchase(pid) {
-  const lines = loadEntries()
-    .filter(e => e.purchase_id === pid && !e.deleted)
-    .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+  let lines;
+  if (String(pid).startsWith('legacy-')) {
+    // Legacy group: entries without purchase_id, grouped by note_id
+    const noteId = String(pid).slice('legacy-'.length);
+    lines = loadEntries()
+      .filter(e => !e.purchase_id && e.note_id === noteId && !e.deleted)
+      .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+  } else {
+    lines = loadEntries()
+      .filter(e => e.purchase_id === pid && !e.deleted)
+      .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+  }
   if (!lines.length) return null;
   const first = lines[0];
   const s = summarize(lines);
@@ -686,8 +695,14 @@ function findPurchase(pid) {
 }
 function purchasesForDay(date) {
   const ids = new Set();
-  loadEntries().forEach(e => { if (!e.deleted && e.date === date && e.purchase_id) ids.add(e.purchase_id); });
-  return [...ids].map(findPurchase).filter(Boolean)
+  const legacyNotes = new Set();
+  loadEntries().forEach(e => {
+    if (!e.deleted && e.date === date) {
+      if (e.purchase_id) ids.add(e.purchase_id);
+      else if (e.note_id) legacyNotes.add('legacy-' + e.note_id);
+    }
+  });
+  return [...ids, ...legacyNotes].map(findPurchase).filter(Boolean)
     .sort((a, b) => String(b.at).localeCompare(String(a.at)));
 }
 function receiptNo(pid) { return String(pid).replace(/^p/, '').slice(-6).toUpperCase(); }
@@ -769,18 +784,18 @@ function renderDayList(list) {
   $('entriesEmpty').classList.toggle('hidden', list.length > 0);
   const notes = {}; loadNotes().forEach(n => { notes[n.id] = n; });
 
-  // Pisahkan entri: yang punya purchase_id (struk baru) dan yang tidak (legacy/item tunggal)
-  const withPid = list.filter(e => e.purchase_id);
-  const withoutPid = list.filter(e => !e.purchase_id);
-
-  // ---- Struk baru (dengan purchase_id): tampilkan sebagai receipt row ----
-  const byPid = {};
-  withPid.forEach(e => { (byPid[e.purchase_id] = byPid[e.purchase_id] || []).push(e); });
-  Object.values(byPid).forEach(lines => {
+  // Grup semua entri menjadi struk: dengan purchase_id atau grup per note_id (legacy).
+  const groups = {};
+  list.forEach(e => {
+    const key = e.purchase_id || ('note:' + (e.note_id || ''));
+    (groups[key] = groups[key] || []).push(e);
+  });
+  Object.values(groups).forEach(lines => {
     const first = lines[0];
+    const pid = first.purchase_id || ('legacy-' + first.note_id);
     const n = notes[first.note_id] || {};
     const p = {
-      id: first.purchase_id,
+      id: pid,
       lines: lines,
       date: first.date,
       at: String(first.created_at || first.updated_at || ''),
@@ -807,64 +822,21 @@ function renderDayList(list) {
     });
     box.appendChild(b);
   });
-
-  // ---- Legacy (tanpa purchase_id): tampilkan item per item, grup per note_id ----
-  if (withoutPid.length) {
-    const byId = {};
-    loadNotes().forEach(n => { byId[n.id] = n; });
-    const groups = {};
-    withoutPid.forEach(e => { const k = e.note_id || ''; (groups[k] = groups[k] || []).push(e); });
-    Object.keys(groups)
-      .sort((a, b) => {
-        const na = byId[a], nb = byId[b];
-        const sa = na ? normShift(na.shift) : 'pagi', sb = nb ? normShift(nb.shift) : 'pagi';
-        if (sa !== sb) return (SHIFT_ORDER[sa] ?? 0) - (SHIFT_ORDER[sb] ?? 0);
-        return String(na ? na.created_at : '').localeCompare(String(nb ? nb.created_at : ''));
-      })
-      .forEach(nid => {
-        const n = byId[nid];
-        const items = groups[nid].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
-        const s = summarize(items);
-        const sec = document.createElement('div');
-        sec.className = 'note-sec';
-        const locked = nid && isClosed(nid);
-        const badge = n ? shiftBadge(n.shift) : '☀️ Pagi';
-        const head = document.createElement('div');
-        head.className = 'note-sec-head';
-        head.innerHTML = `<b>${locked ? '🔒' : '📝'} ${esc(n ? n.title : 'Catatan')} · ${badge}</b><span>${items.length} item · ${esc(money(s.total))}</span>`;
-        if (nid && n) {
-          const lb = document.createElement('button');
-          lb.className = 'btn small ghost';
-          lb.textContent = locked ? 'Buka' : '🔒 Kunci';
-          lb.addEventListener('click', () => { locked ? reopenNote(nid) : closeNote(nid); });
-          head.appendChild(lb);
-        }
-        sec.appendChild(head);
-        items.forEach(e => {
-          const d = document.createElement('div');
-          d.className = 'entry';
-          d.innerHTML = `<div><div class="ename">${esc(e.item)}</div>
-            <div class="emeta">${e.qty} × ${esc(money(e.price))} · <span class="paybadge ${e.payment}">${e.payment === 'qris' ? 'QRIS' : 'Cash'}</span></div></div>
-            <div class="esub">${esc(money(e.subtotal))}</div>
-            ${locked ? '' : '<div class="eactions"><button class="btn small ghost">Hapus</button></div>'}`;
-          if (!locked) d.querySelector('button').addEventListener('click', () => delEntry(e.id));
-          sec.appendChild(d);
-        });
-        box.appendChild(sec);
-      });
-  }
 }
 function deletePurchase(pid) {
   if (!confirm('Hapus struk ini dan semua itemnya?')) return;
   const all = loadEntries();
-  const lines = all.filter(e => e.purchase_id === pid);
+  const isLegacy = String(pid).startsWith('legacy-');
+  const lines = all.filter(e =>
+    !e.deleted && (isLegacy ? (!e.purchase_id && e.note_id === String(pid).slice('legacy-'.length)) : e.purchase_id === pid)
+  );
   if (!lines.length) return;
   const noteId = lines[0].note_id;
   if (noteId && isClosed(noteId)) { toast('Catatan dikunci 🔒 — buka dulu untuk menghapus struk', 'err'); return; }
   const now = nowIso();
   let changed = 0;
   for (const e of all) {
-    if (e.purchase_id === pid && !e.deleted) {
+    if (!e.deleted && (isLegacy ? (!e.purchase_id && e.note_id === String(pid).slice('legacy-'.length)) : e.purchase_id === pid)) {
       e.deleted = 1;
       e.updated_at = now;
       markDirty(e.id);

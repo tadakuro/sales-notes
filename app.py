@@ -127,6 +127,19 @@ def init_db():
             con.execute(f"ALTER TABLE entries ADD COLUMN {col} {decl}")
     con.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('shop_name','My Sales Notes')")
     con.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('currency','Rp')")
+    # Backfill purchase_id for existing entries created before receipts existed.
+    # Group by date + note_id so entries from the same sale become one receipt.
+    rows = con.execute(
+        "SELECT id, date, note_id FROM entries WHERE purchase_id IS NULL OR purchase_id = ''"
+    ).fetchall()
+    from collections import defaultdict
+    groups = defaultdict(list)
+    for r in rows:
+        groups[(r["date"], r["note_id"] or "")].append(r["id"])
+    for idx, ((date, note_id), ids) in enumerate(groups.items(), 1):
+        pid = f'p{date.replace("-", "")}{idx:04d}'
+        for eid in ids:
+            con.execute("UPDATE entries SET purchase_id=? WHERE id=?", (pid, eid))
     con.commit()
     con.close()
 
